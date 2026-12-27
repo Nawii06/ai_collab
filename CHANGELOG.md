@@ -4,6 +4,21 @@
 
 ## 미출시 앱
 
+### 2026-12-27 · 03 Windows 모의 업무 화면
+
+| 구분 | 파일과 변경 사항 |
+|---|---|
+| 실행과 빌드 | `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `scripts/desktop.mjs`. Electron 45.8.2, React·React DOM 19.3.1, 타입 패키지, esbuild 0.28.2를 프로젝트에 고정했다. |
+| 화면과 실행기 연결 | `src/core/room.ts`, `src/main/index.ts`, `src/main/window.ts`, `src/main/ipc.ts`, `src/preload/index.cts`. 창별 모의 세션, 발신자·채널·입력 검증, 로컬 자원 제한과 구독 해제를 적용했다. |
+| 모의 작업 | `src/main/session.ts`, `src/providers/room-mock.ts`. 02의 모의 실행기와 스트림 형식을 재사용한다. 중복 방지, 일시정지·재개, 취소, 선택 재시도, 인증 필요와 승인·거절을 구분한다. |
+| React 화면 | `src/renderer/`의 `index.html`, `app.tsx`, `Workspace.tsx`, `Panels.tsx`, `Icons.tsx`, `presentation.ts`, `style.css`, `workspace.css`. 왼쪽 업무요청과 가운데 공동조율은 전체 높이를 사용하며 오른쪽 위는 GPT, 아래는 Claude다. |
+| 시험 | `tests/session.test.ts`, `tests/ipc.test.ts`, `tests/room.e2e.mjs`, `tests/flows.e2e.mjs`. 77개 자동 시험과 두 기기 배율의 앱 시험 통과. 검산 결과는 9명, 18,000,000원이다. |
+| 안내와 기록 | `README.md`, `TEST_PLAN.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`. [설치·실행](README.md), [검증 범위](PROGRESS.md)와 [실행 오류 조치](ISSUES.md)를 기록했다. |
+
+03 인계 전에 Windows 회귀 시험과 [Electron 내장 SQLite 점검](ISSUES.md)을 마쳤다. 점검을 위한 추가 패키지 설치나 앱 저장 방식 변경은 없었다. 04의 협업·저장·복구 구현은 다음 단계에 남겨 두었다.
+
+되돌릴 때는 앱을 닫고 기준 커밋 `4574f15`와 대조해 이번 변경분만 복원한다. 새 파일은 이후 편집 내용을 보존한 뒤 위 목록에서 03에 추가된 것만 제외한다. 기존 소스와 [화면 미리보기](docs/layout.html)는 유지한다. 이전 잠금 파일로 재설치할 때는 별도 작업 사본에서 `npm ci --ignore-scripts` 후 01·02 시험 66개를 확인한다.
+
 ### 2026-12-27 · 03 착수 전 화면 배치 변경
 
 - 왼쪽 ① 업무요청과 가운데 ② 공동조율은 전체 높이를 쓰고 오른쪽 열만 위 ③ GPT와 아래 ④ Claude로 나눈다. [배치 미리보기](docs/layout.html)는 브라우저에서 열 수 있다.

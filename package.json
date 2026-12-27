@@ -9,12 +9,21 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --permission --allow-fs-read=. --test --test-isolation=none \"tests/*.test.ts\"",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && npm run build:renderer",
+    "build:renderer": "esbuild src/renderer/app.tsx src/renderer/style.css --bundle --minify --charset=utf8 --outdir=dist/renderer --target=chrome130 && node -e \"require('node:fs').copyFileSync('src/renderer/index.html','dist/renderer/index.html')\"",
+    "dev": "npm run build && node scripts/desktop.mjs",
+    "test:ui": "npm run build && node scripts/desktop.mjs test",
     "demo": "npm run build && node dist/demo.js",
     "check:live": "npm run build && node dist/check-live.js"
   },
   "devDependencies": {
     "@types/node": "24.19.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.8.2",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "5.9.3"
   }
 }

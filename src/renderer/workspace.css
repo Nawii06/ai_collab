@@ -1,0 +1,112 @@
+.workspace {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  background: #f2f5f8;
+  grid-template-areas:
+    "request first coordination second codex"
+    "request first coordination second row"
+    "request first coordination second claude";
+}
+
+.workspace > .workspace-panel {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace > .workspace-panel:not([hidden]) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.workspace > .workspace-panel[hidden] {
+  display: none;
+}
+
+.workspace > .workspace-divider {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  touch-action: none;
+  user-select: none;
+  color: #c2cdd6;
+  border-radius: 5px;
+  cursor: col-resize;
+}
+
+.workspace > .workspace-divider::before {
+  content: "";
+  width: 3px;
+  height: 32px;
+  border-radius: 4px;
+  background: currentColor;
+}
+
+.workspace > .workspace-divider[aria-orientation="horizontal"] {
+  cursor: row-resize;
+}
+
+.workspace > .workspace-divider[aria-orientation="horizontal"]::before {
+  width: 32px;
+  height: 3px;
+}
+
+.workspace > .workspace-divider:is(:hover, :focus-visible, :active) {
+  color: #087566;
+  background: #08756610;
+}
+
+.workspace > .workspace-divider:focus-visible,
+.workspace > .workspace-panel:focus-visible,
+.workspace > .workspace-tabs > button:focus-visible {
+  outline: 2px solid #087566;
+  outline-offset: -2px;
+}
+
+.workspace[data-narrow="true"] {
+  grid-template-areas: "tabs" "current";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+}
+
+.workspace > .workspace-tabs {
+  grid-area: tabs;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 4px;
+  gap: 3px;
+  border-radius: 11px;
+  background: #e4ebef;
+}
+
+.workspace > .workspace-tabs > button {
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #526174;
+  font: inherit;
+  font-size: clamp(12px, 2.2vw, 14px);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.workspace > .workspace-tabs > button:hover {
+  color: #087566;
+  background: #ffffff70;
+}
+
+.workspace > .workspace-tabs > button[aria-selected="true"] {
+  background: #fff;
+  color: #087566;
+  box-shadow: 0 1px 4px #2238491c;
+  font-weight: 700;
+}
