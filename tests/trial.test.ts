@@ -34,10 +34,15 @@ test("T02-A | 두 모의 실행기가 독립 응답 후 검증된 인원·금액
     const codex = command.provider === "codex";
     if (command.purpose === "auth") {
       assert.equal(command.input, "");
-      assert.deepEqual(command.args, codex ? ["login", "status"] : ["auth", "status"]);
+      assert.ok(command.args.includes(codex ? "login" : "auth") && command.args.includes("status"));
     } else {
-      assert.deepEqual(command.args, codex ? ["exec", "--json", "--sandbox", "read-only", "-"]
-        : ["-p", "--output-format", "stream-json", "--verbose", "--tools", ""]);
+      if (codex) {
+        assert.deepEqual(command.args.slice(0, 4), ["exec", "--json", "--sandbox", "read-only"]);
+        assert.equal(command.args.at(-1), "-");
+      } else {
+        assert.deepEqual(command.args.slice(0, 4), ["-p", "--output-format", "stream-json", "--verbose"]);
+        assert.deepEqual(command.args.slice(-2), ["--tools", ""]);
+      }
     }
   }
   assert.deepEqual(report.events.map(e => e.seq), [1, 2, 3, 4]);
@@ -211,7 +216,8 @@ test("T02-B | 자동 시험에서는 합성 설치 설정이 있어도 대화형
     inspect,
     trust: {
       executables: { codex: ready("codex").executable!, claude: ready("claude").executable! },
-      workRoot: "C:\\Synthetic", systemRoot: "C:\\Windows", userProfile: "C:\\Profile",
+      workRoot: "C:\\Synthetic", systemRoot: "C:\\Windows",
+      profiles: { codex: "C:\\Profile-A", claude: "C:\\Profile-B" },
     },
   };
   const result = await checkLive(["--live"], setup);

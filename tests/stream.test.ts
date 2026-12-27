@@ -111,3 +111,56 @@ test("T02-A | 도구와 훅이 개입하면 이후 정상 출력도 거부한다
     assert.throws(() => parse("claude", jsonl(event, result)), fails("tool"));
   }
 });
+
+test("T02-B | 토큰 수·추정 비용과 구독 한도 근접 알림은 추가 차감으로 판정하지 않는다", () => {
+  assert.equal(parse("codex", jsonl(message, { ...turn, usage: { input_tokens: 15, output_tokens: 7 } })), answer);
+  const normal = { type: "system", subtype: "init", apiKeySource: "none", tools: [], mcp_servers: [], plugins: [] };
+  const warning = { type: "rate_limit_event", rate_limit_info: {
+    status: "allowed_warning", utilization: 0.8, overageEnabled: false, isUsingOverage: false,
+    overageStatus: "rejected", overageDisabledReason: "disabled",
+  } };
+  const cost = { ...result, total_cost_usd: 0.123, modelUsage: { sample: { costUSD: 0.123 } },
+    usage: { input_tokens: 15, output_tokens: 7 }, result: "overageEnabled, hook_prompt, credits_required" };
+  assert.equal(parse("claude", jsonl(normal, warning, cost)), cost.result);
+});
+
+test("T02-B | Claude의 추가 사용 가능·사용 중·크레딧 필요 신호가 오면 정상 결과도 폐기한다", () => {
+  for (const info of [
+    { status: "allowed_warning", overageEnabled: true },
+    { status: "allowed", isUsingOverage: true },
+    { status: "allowed", rateLimitType: "overage" },
+    { status: "allowed", overageStatus: "allowed_warning" },
+    { status: "rejected", errorCode: "credits_required" },
+  ]) {
+    const event = { type: "rate_limit_event", rate_limit_info: info, note: "비공개" };
+    assert.throws(() => parse("claude", jsonl(event, result)), fails("billing"));
+    assert.throws(() => parse("claude", jsonl(result, event)), fails("billing"));
+  }
+  for (const info of [undefined, {}, { status: "unknown" }, { status: "allowed", overageEnabled: "false" }]) {
+    const event = { type: "rate_limit_event", rate_limit_info: info };
+    assert.throws(() => parse("claude", jsonl(event, result)), fails("malformed"));
+  }
+});
+
+test("T02-B | 비구독 키와 추가 사용 설정·결제 사건은 본문을 반환하지 않고 차단한다", () => {
+  for (const event of [
+    { type: "system", subtype: "init", apiKeySource: "/login managed key" },
+    { type: "assistant", usage_report: { rate_limits: { extra_usage: { is_enabled: true } } } },
+  ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("billing"));
+  assert.throws(() => parse("codex", jsonl({ type: "billing.warning" }, message, turn)), fails("billing"));
+});
+
+test("T02-B | Codex의 훅과 하위 에이전트, Claude의 중첩 도구 사건과 허용되지 않은 초기 설정을 차단한다", () => {
+  for (const type of ["hook_prompt", "sub_agent_activity", "function_call_output", "collab_tool_call"]) {
+    assert.throws(() => parse("codex", jsonl({ type: "item.started", item: { type } }, message, turn)), fails("tool"));
+  }
+  for (const event of [
+    { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "tool_use" } } },
+    { type: "stream_event", event: { type: "hook_response" } },
+    { type: "assistant", parent_tool_use_id: "비공개" },
+    { type: "system", subtype: "init", tools: ["합성 도구"] },
+    { type: "system", subtype: "init", mcp_servers: [{ status: "connected" }] },
+    { type: "system", subtype: "init", plugins: [{ name: "합성 플러그인" }] },
+    { ...result, local_command: "mcp" },
+  ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("tool"));
+});

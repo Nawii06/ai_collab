@@ -1,8 +1,10 @@
 import childProcess, { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import { win32 as path } from "node:path";
 import type { Provider } from "../core/contracts.ts";
+import { accountQuery } from "./account.ts";
 import { CliFailure } from "./failure.ts";
 import { cliArgs, type Command, type Output, type ProcessDriver } from "./process.ts";
 
@@ -11,24 +13,87 @@ export type WindowsTrust = Readonly<{
   executables: Readonly<Record<Provider, string>>;
   workRoot: string;
   systemRoot: string;
-  userProfile: string;
+  profiles: Readonly<Record<Provider, string>>;
 }>;
 
 function localPath(value: string): boolean {
-  return /^[A-Za-z]:\\.+/.test(value) && path.normalize(value) === value &&
+  return typeof value === "string" && /^[A-Za-z]:\\.+/.test(value) && path.normalize(value) === value &&
     !/[<>:"|?*;\x00-\x1f]|[. ](?:\\|$)|\\$/.test(value.slice(3)) &&
     !value.slice(3).split("\\").some(part => /^(con|aux|nul|prn|com\d|lpt\d)(\.|$)/i.test(part));
 }
 
-async function verifyPath(target: string, file = false) {
-  const entry = await fs.lstat(target);
+function separateRoots(roots: string[]) {
+  if (!roots.every(localPath)) return false;
+  const dirs = roots.map(dir => dir.toLowerCase() + path.sep);
+  return dirs.every((dir, i) => dirs.every((other, j) => i === j || !dir.startsWith(other)));
+}
+
+export function isolatedEnv(provider: Provider, systemRoot: string, userProfile: string, cwd: string) {
+  if ((provider !== "codex" && provider !== "claude") || ![systemRoot, userProfile, cwd].every(localPath)) {
+    throw new CliFailure("denied");
+  }
+  const common = { SystemRoot: systemRoot, USERPROFILE: userProfile, HOME: userProfile,
+    PATH: path.join(systemRoot, "System32"), TEMP: cwd, TMP: cwd };
+  return provider === "codex" ? { ...common, CODEX_HOME: path.join(userProfile, ".codex") } : {
+    ...common,
+    CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
+    CLAUDE_CODE_SAFE_MODE: "1",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1",
+    DISABLE_TELEMETRY: "1",
+  };
+}
+
+// 로그인에서 파생된 브라우저의 데이터와 임시 파일은 장기 보관하는 사용자 전용 경로에 둔다.
+// 계정 대조나 모델 명령에는 이 경로를 전달하지 않는다.
+export function loginEnv(provider: Provider, systemRoot: string, profile: string) {
+  const browser = path.join(profile, "login-browser");
+  const common = isolatedEnv(provider, systemRoot, profile, path.join(browser, "temp"));
+  return { ...common, LOCALAPPDATA: browser, APPDATA: browser };
+}
+
+// app-server에는 exec의 --ignore-user-config가 없다. 설정 파일의 내용이나
+// 인증 파일은 열지 않고, 자동 설정이 존재하거나 판별할 수 없으면 시작을 거부한다.
+async function checkSettings(provider: Provider, profile: string, systemRoot: string) {
+  const home = path.join(profile, provider === "codex" ? ".codex" : ".claude");
+  const drive = path.parse(systemRoot).root;
+  const blocked = provider === "codex" ? [
+    ...["config.toml", ".env", "hooks.json", "AGENTS.md", "AGENTS.override.md", "skills"].map(f => path.join(home, f)),
+    path.join(profile, ".agents", "skills"),
+    path.join(drive, "ProgramData", "OpenAI", "Codex", "requirements.toml"),
+    path.join(drive, "ProgramData", "OpenAI", "Codex", "managed_config.toml"),
+  ] : [
+    ...["settings.json", "settings.local.json", ".env", "CLAUDE.md", "rules", "plugins", "skills", "hooks", "agents"]
+      .map(f => path.join(home, f)),
+    ...["managed-settings.json", "managed-settings.d", "managed-mcp.json", "CLAUDE.md"]
+      .map(f => path.join(drive, "Program Files", "ClaudeCode", f)),
+  ];
+  await verifyPath(home);
+  for (const candidate of blocked) {
+    try {
+      await fs.lstat(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new CliFailure("denied");
+    }
+    throw new CliFailure("denied");
+  }
+}
+
+async function verifyPath(target: string, file = false, original?: BigIntStats) {
+  const entry = await fs.lstat(target, { bigint: true });
   if (entry.isSymbolicLink() || !(file ? entry.isFile() : entry.isDirectory()) ||
       await fs.realpath(target) !== target) throw new CliFailure("denied");
+  // 같은 이름으로 디렉터리를 바꿔치기하거나 실행 파일을 덮어쓴 경우도 차단한다.
+  if (original && (entry.dev !== original.dev || entry.ino !== original.ino ||
+      (file && (entry.size !== original.size || entry.mtimeNs !== original.mtimeNs ||
+        entry.ctimeNs !== original.ctimeNs)))) throw new CliFailure("denied");
+  return entry;
 }
 
 // 전용 폴더에서도 상위 저장소나 자동 지침을 발견하면 실행하지 않는다.
 async function checkParents(root: string) {
-  const risk = /^(?:\.git|\.codex|\.claude|\.claude-plugin|\.claude\.json|\.mcp\.json|agents(?:\.override)?\.md|claude(?:\.local)?\.md)$/i;
+  const risk = /^(?:\.git|\.gitconfig|\.agents|\.codex|\.claude|\.claude-plugin|\.claude\.json|\.mcp|\.?mcp\.json|\.?agents(?:\.override)?\.md|\.?claude(?:\.local)?\.md)$/i;
   for (let dir = root; ; dir = path.dirname(dir)) {
     await verifyPath(dir);
     if ((await fs.readdir(dir)).some(name => risk.test(name))) throw new CliFailure("denied");
@@ -37,17 +102,47 @@ async function checkParents(root: string) {
 }
 
 // 빈 저장소에 필요한 구조만 만든다. 외부 git 실행·사용자 템플릿·훅이 없다.
+const headText = "ref: refs/heads/main\n";
+
 async function emptyGit(cwd: string) {
   const git = path.join(cwd, ".git");
   await fs.mkdir(git);
+  await verifyPath(git);
   await fs.mkdir(path.join(git, "objects"));
   await fs.mkdir(path.join(git, "refs"));
-  await fs.writeFile(path.join(git, "HEAD"), "ref: refs/heads/main\n", { flag: "wx" });
+  await fs.writeFile(path.join(git, "HEAD"), headText, { flag: "wx" });
+}
+
+async function checkContents(dir: string, expected: string[]) {
+  const names = await fs.readdir(dir);
+  if (names.length !== expected.length || names.some(name => !expected.includes(name))) {
+    throw new CliFailure("denied");
+  }
+}
+
+// 실행 직전에 만든 구조만 허용한다. Git 설정, 훅, 참조 또는 다른 입력이 생겼으면 실행하지 않는다.
+async function checkWorkspace(cwd: string, original: BigIntStats, provider: Provider) {
+  await verifyPath(cwd, false, original);
+  if (provider === "codex") {
+    const git = path.join(cwd, ".git");
+    await verifyPath(git);
+    for (const name of ["objects", "refs"]) {
+      const dir = path.join(git, name);
+      await verifyPath(dir);
+      await checkContents(dir, []);
+    }
+    const head = path.join(git, "HEAD");
+    const info = await verifyPath(head, true);
+    if (info.nlink !== 1n || info.size !== BigInt(Buffer.byteLength(headText)) ||
+        await fs.readFile(head, "utf8") !== headText) throw new CliFailure("denied");
+    await checkContents(git, ["HEAD", "objects", "refs"]);
+  }
+  await checkContents(cwd, provider === "codex" ? [".git"] : []);
 }
 
 type Launch = {
   cwd: string;
-  env: { SystemRoot: string; USERPROFILE: string; PATH: string; TEMP: string; TMP: string };
+  env: ReturnType<typeof isolatedEnv>;
   windowsHide: true;
   shell: false;
 };
@@ -81,9 +176,46 @@ async function stopTree(child: ChildProcessWithoutNullStreams, closed: Promise<n
   }
 }
 
-async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output) {
+// app-server는 initialize 응답을 받은 뒤에만 나머지 두 줄을 받는다.
+// 외부에서 받은 명령은 쓰지 않으며, 계정 정보의 의미 판정은 계정 모듈에 맡긴다.
+function codexExchange(input: string, stdin: ChildProcessWithoutNullStreams["stdin"]) {
+  const boundary = input.indexOf("\n") + 1;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let partial = "";
+  let expected = 1;
+  return {
+    start() {
+      if (!boundary || boundary === input.length) throw new CliFailure("denied");
+      stdin.write(input.slice(0, boundary), "utf8");
+    },
+    receive(chunk: Buffer) {
+      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
+      partial = lines.pop()!;
+      for (const line of lines) {
+        const row: unknown = JSON.parse(line);
+        if (!row || typeof row !== "object" || Array.isArray(row)) throw new CliFailure("malformed");
+        if (!("id" in row) && "method" in row && typeof row.method === "string") continue;
+        if ("error" in row) throw new CliFailure("provider_error");
+        if (!("id" in row) || row.id !== expected || expected > 2 || "method" in row ||
+            !("result" in row) || !row.result || typeof row.result !== "object" || Array.isArray(row.result)) {
+          throw new CliFailure("malformed");
+        }
+        expected++;
+        if (row.id === 1) stdin.write(input.slice(boundary), "utf8");
+        else stdin.end();
+      }
+    },
+    complete() {
+      return expected === 3 && partial === "" && decoder.decode() === "";
+    },
+  };
+}
+
+async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output, accountOnly: boolean) {
   if (signal.aborted) throw new CliFailure("cancelled");
   const child = childProcess.spawn(command.executable, command.args, options);
+  const exchange = accountOnly && command.provider === "codex" ? codexExchange(command.input, child.stdin) : null;
+  let bytes = 0;
   const closed = new Promise<number | null>(resolve => child.once("close", resolve));
   let stopping = false;
   let onStop!: (failure: CliFailure) => void;
@@ -102,17 +234,27 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
     child[channel].on("error", fail);
     child[channel].on("data", (chunk: Buffer) => {
       if (stopping) return;
-      try { output(channel, chunk); } catch { fail(); }
+      if (accountOnly && (bytes += chunk.byteLength) > 64 * 1024) return onStop(new CliFailure("overflow"));
+      try { output(channel, chunk); } catch { return fail(); }
+      if (!stopping && exchange && channel === "stdout") {
+        try { exchange.receive(chunk); } catch (error) {
+          onStop(error instanceof CliFailure ? error : new CliFailure("malformed"));
+        }
+      }
     });
   }
   try {
-    if (signal.aborted) cancel();
-    else try { child.stdin.end(command.input, "utf8"); } catch { fail(); }
+    try {
+      if (signal.aborted) cancel();
+      else if (exchange) exchange.start();
+      else child.stdin.end(command.input, "utf8");
+    } catch { fail(); }
     const result = await Promise.race([interrupted, closed]);
     if (result instanceof CliFailure) {
       if (child.pid) await stopTree(child, closed, options);
       throw result;
     }
+    if (exchange && !exchange.complete()) throw new CliFailure("incomplete");
     return result;
   } finally {
     stopping = true;
@@ -121,55 +263,81 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
 }
 
 export function windowsDriver(settings?: WindowsTrust): ProcessDriver {
-  const trust = settings && { ...settings, executables: { ...settings.executables } };
+  return driver(settings, false);
+}
+
+// 호출자가 전달한 본문이나 인수를 조회 명령으로 전달하지 않는다.
+export function windowsAccountDriver(settings?: WindowsTrust): ProcessDriver {
+  return driver(settings, true);
+}
+
+function driver(settings: WindowsTrust | undefined, accountOnly: boolean): ProcessDriver {
+  const trust = settings && { ...settings, executables: { ...settings.executables }, profiles: { ...settings.profiles } };
   return {
     mode: "live",
     async run(command, signal, output) {
       const { provider, purpose, executable, input } = command;
-      const args = cliArgs(provider, purpose);
       if (signal.aborted) throw new CliFailure("cancelled");
       if (process.platform !== "win32" || !trust || !["codex", "claude"].includes(provider) ||
+          (accountOnly && purpose !== "auth") ||
           !["model", "auth"].includes(purpose) || executable !== trust.executables[provider] ||
           typeof executable !== "string" || path.basename(executable).toLowerCase() !== provider + ".exe" ||
-          !Array.isArray(command.args) || command.args.length !== args.length ||
-          args.some((arg, i) => command.args[i] !== arg) ||
           typeof input !== "string" || (purpose === "auth" && input !== "")) throw new CliFailure("denied");
+      const args = cliArgs(provider, purpose);
+      if (!Array.isArray(command.args) || command.args.length !== args.length ||
+          args.some((arg, i) => command.args[i] !== arg)) throw new CliFailure("denied");
 
-      const { workRoot, systemRoot, userProfile } = trust;
-      if (![workRoot, systemRoot, userProfile, executable].every(localPath)) throw new CliFailure("denied");
+      const { workRoot, systemRoot, profiles } = trust;
+      if (!localPath(executable) || !separateRoots([workRoot, systemRoot, profiles.codex, profiles.claude])) {
+        throw new CliFailure("denied");
+      }
+      const userProfile = profiles[provider];
       const system32 = path.join(systemRoot, "System32");
-      let cwd: string | undefined;
+      const taskkill = path.join(system32, "taskkill.exe");
+      let owned: { cwd: string; root: BigIntStats; original: BigIntStats } | undefined;
+      let launching = false;
       try {
         await checkParents(workRoot);
-        await verifyPath(userProfile);
-        await verifyPath(systemRoot);
-        await verifyPath(system32);
-        await verifyPath(path.join(system32, "taskkill.exe"), true);
-        await verifyPath(executable, true);
+        const root = await verifyPath(workRoot);
+        const profile = await verifyPath(userProfile);
+        const system = await verifyPath(systemRoot);
+        await checkSettings(provider, userProfile, systemRoot);
+        const bin = await verifyPath(system32);
+        const killer = await verifyPath(taskkill, true);
+        const cli = await verifyPath(executable, true);
         if (signal.aborted) throw new CliFailure("cancelled");
-        cwd = await fs.mkdtemp(path.join(workRoot, "ai-collab-"));
-        if (path.dirname(cwd) !== workRoot || !/^ai-collab-[a-z0-9]{6}$/i.test(path.basename(cwd))) {
-          cwd = undefined;
+        const cwd = await fs.mkdtemp(path.join(workRoot, "ai-collab-"));
+        if (!localPath(cwd) || path.dirname(cwd) !== workRoot || !/^ai-collab-[a-z0-9]{6}$/i.test(path.basename(cwd))) {
           throw new CliFailure("cleanup");
         }
-        await verifyPath(cwd);
-        if ((await fs.readdir(cwd)).length) throw new CliFailure("denied");
+        await verifyPath(workRoot, false, root);
+        const original = await verifyPath(cwd);
+        await checkContents(cwd, []);
+        owned = { cwd, root, original };
         if (provider === "codex") await emptyGit(cwd);
         await checkParents(workRoot);
-        await verifyPath(cwd);
-        await verifyPath(executable, true);
-        const env = { SystemRoot: systemRoot, USERPROFILE: userProfile, PATH: system32, TEMP: cwd, TMP: cwd };
-        return await launch({ provider, purpose, executable, args, input },
-          { cwd, env, windowsHide: true, shell: false }, signal, output);
+        await verifyPath(workRoot, false, root);
+        await verifyPath(userProfile, false, profile);
+        await verifyPath(systemRoot, false, system);
+        await verifyPath(system32, false, bin);
+        await verifyPath(taskkill, true, killer);
+        await verifyPath(executable, true, cli);
+        await checkSettings(provider, userProfile, systemRoot);
+        await checkWorkspace(cwd, original, provider);
+        const env = isolatedEnv(provider, systemRoot, userProfile, cwd);
+        const query = accountOnly ? accountQuery(provider) : { args, input };
+        launching = true;
+        return await launch({ provider, purpose, executable, args: query.args, input: query.input },
+          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly);
       } catch (error) {
         if (error instanceof CliFailure) throw error;
-        throw new CliFailure(cwd ? "process" : "denied");
+        throw new CliFailure(launching ? "process" : "denied");
       } finally {
-        if (cwd) {
+        if (owned) {
           try {
-            await verifyPath(workRoot);
-            await verifyPath(cwd);
-            await fs.rm(cwd, { recursive: true, maxRetries: 2 });
+            await verifyPath(workRoot, false, owned.root);
+            await verifyPath(owned.cwd, false, owned.original);
+            await fs.rm(owned.cwd, { recursive: true, maxRetries: 2 });
           } catch {
             throw new CliFailure("cleanup");
           }

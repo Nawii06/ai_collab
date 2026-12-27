@@ -17,7 +17,7 @@ function reject(row: Row): never {
   const inner = isRow(row.error) ? row.error : {};
   const reason = [row.type, row.subtype, row.code, row.error, row.message, row.result,
     inner.type, inner.code, inner.message].filter(v => typeof v === "string").join(" ");
-  if (/billing|payment|credits?|결제|크레딧/i.test(reason)) throw new CliFailure("billing");
+  if (/billing|payment|credits?|overage|결제|크레딧/i.test(reason)) throw new CliFailure("billing");
   if (/rate[ _-]?limit|usage[ _-]?limit|quota|한도|429/i.test(reason)) throw new CliFailure("limit");
   if (/expired|unauthorized|authentication|not logged in|만료|401/i.test(reason)) {
     throw new CliFailure("expired");
@@ -25,7 +25,35 @@ function reject(row: Row): never {
   throw new CliFailure("provider_error");
 }
 
-function checkFailure(row: Row): void {
+// 사용량 수치나 total_cost_usd 추정액은 결제 내역이 아니다. 추가 사용이 허용돼도 보류한다.
+function checkRateLimit(info: unknown) {
+  if (!isRow(info)) throw new CliFailure("malformed");
+  if (info.errorCode === "credits_required" || info.rateLimitType === "overage" ||
+      info.overageEnabled === true || info.isUsingOverage === true ||
+      info.overageStatus === "allowed" || info.overageStatus === "allowed_warning") {
+    throw new CliFailure("billing");
+  }
+  if (info.status === "rejected") throw new CliFailure("limit");
+  if ((info.status !== "allowed" && info.status !== "allowed_warning") ||
+      (info.overageEnabled != null && info.overageEnabled !== false) ||
+      (info.isUsingOverage != null && info.isUsingOverage !== false) ||
+      (info.overageStatus != null && info.overageStatus !== "rejected") || info.errorCode != null) {
+    throw new CliFailure("malformed");
+  }
+}
+
+function toolKind(value: unknown): boolean {
+  return typeof value === "string" && /(?:^|[._])(?:tool|hook|mcp)(?:[._]|$)/.test(value);
+}
+
+// 본문은 검색하지 않고 공급자가 제공한 제어 필드만 검사한다.
+function checkEvent(row: Row): void {
+  if (row.type === "rate_limit_event") checkRateLimit(row.rate_limit_info);
+  if ([row.type, row.subtype, row.code].some(value => typeof value === "string" &&
+      /^(?:billing|payment_required|credits_required|credits_used|overage)(?:[._]|$)/i.test(value))) {
+    throw new CliFailure("billing");
+  }
+  if (toolKind(row.type) || toolKind(row.subtype) || toolKind(row.stop_reason)) throw new CliFailure("tool");
   if (row.error != null || row.is_error === true ||
       (typeof row.status === "string" && /^(failed|error|cancelled|interrupted|incomplete)$/.test(row.status)) ||
       (typeof row.type === "string" && /(^|[._])(error|failed|cancelled|interrupted)$/.test(row.type)) ||
@@ -35,15 +63,25 @@ function checkFailure(row: Row): void {
 }
 
 function checkClaudeEvent(row: Row): void {
+  if (row.type === "system" && row.subtype === "init") {
+    if (row.apiKeySource !== undefined && row.apiKeySource !== "none") throw new CliFailure("billing");
+    for (const list of [row.tools, row.mcp_servers, row.plugins]) {
+      if (list !== undefined && (!Array.isArray(list) || list.length)) throw new CliFailure("tool");
+    }
+  }
+  const limits = isRow(row.usage_report) && row.usage_report.rate_limits;
+  if (isRow(limits) && isRow(limits.extra_usage) && limits.extra_usage.is_enabled !== false) {
+    throw new CliFailure("billing");
+  }
   const message = isRow(row.message) ? row.message : {};
   const event = isRow(row.event) ? row.event : {};
-  checkFailure(message);
-  checkFailure(event);
+  checkEvent(message);
+  checkEvent(event);
   const block = event.content_block;
   const content = Array.isArray(message.content) ? message.content : [];
-  const kinds = [row.type, row.subtype, message.stop_reason, isRow(block) && block.type];
-  if (kinds.some(k => typeof k === "string" && /^(tool_|hook_|server_tool_|mcp_tool_)/.test(k)) ||
-      content.some(part => isRow(part) && typeof part.type === "string" && part.type.includes("tool_"))) {
+  if (row.parent_tool_use_id != null || row.local_command != null || row.deferred_tool_use != null ||
+      (isRow(event.delta) && toolKind(event.delta.stop_reason)) ||
+      (isRow(block) && toolKind(block.type)) || content.some(part => isRow(part) && toolKind(part.type))) {
     throw new CliFailure("tool");
   }
 }
@@ -102,7 +140,8 @@ export class CliStream {
     if (!isRow(row) || typeof row.type !== "string" || !row.type.trim()) {
       throw new CliFailure("malformed");
     }
-    checkFailure(row);
+    checkEvent(row);
+    if (this.#provider === "claude") checkClaudeEvent(row);
     if (this.#complete) throw new CliFailure("malformed");
     // 알 수 없는 부가 사건은 결과에 반영하지 않는다.
     if (this.#provider === "codex") this.#codex(row);
@@ -119,8 +158,8 @@ export class CliStream {
     if (row.type !== "item.completed" && row.type !== "item.started" && row.type !== "item.updated") return;
     const item = row.item;
     if (!isRow(item) || typeof item.type !== "string") throw new CliFailure("malformed");
-    checkFailure(item);
-    if (item.type.includes("tool_") || ["command_execution", "file_change", "web_search"].includes(item.type)) {
+    checkEvent(item);
+    if (["command_execution", "file_change", "web_search", "function_call_output", "sub_agent_activity"].includes(item.type)) {
       throw new CliFailure("tool");
     }
     if (row.type === "item.completed" && item.type === "agent_message" &&
@@ -130,9 +169,6 @@ export class CliStream {
   }
 
   #claude(row: Row): void {
-    checkClaudeEvent(row);
-    if (row.type === "rate_limit_event" && isRow(row.rate_limit_info) &&
-        row.rate_limit_info.status === "rejected") throw new CliFailure("limit");
     if (row.type !== "result") return;
     if (row.is_error !== false) throw new CliFailure("malformed");
     if (row.subtype !== undefined && row.subtype !== "success") reject(row);

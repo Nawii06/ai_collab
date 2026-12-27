@@ -2,6 +2,7 @@ import type { Mode, Provider } from "../core/contracts.ts";
 import { CliFailure } from "./failure.ts";
 import { parseAuth, type AuthState } from "./readiness.ts";
 import { CliStream } from "./stream.ts";
+import { claudeIsolation, codexIsolation } from "./isolation.ts";
 
 export type Command = Readonly<{
   provider: Provider;
@@ -20,11 +21,15 @@ export interface ProcessDriver {
 
 export function cliArgs(provider: Provider, purpose: Command["purpose"]): readonly string[] {
   if (purpose === "auth") {
-    return provider === "codex" ? ["login", "status"] : ["auth", "status"];
+    return provider === "codex"
+      ? ["login", "status", ...codexIsolation()]
+      : [...claudeIsolation(), "auth", "status", "--json"];
   }
   return provider === "codex"
-    ? ["exec", "--json", "--sandbox", "read-only", "-"]
-    : ["-p", "--output-format", "stream-json", "--verbose", "--tools", ""];
+    ? ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config",
+      "--ephemeral", ...codexIsolation(), "-"]
+    : ["-p", "--output-format", "stream-json", "--verbose", ...claudeIsolation(),
+      "--disable-slash-commands", "--no-session-persistence", "--tools", ""];
 }
 
 export const limits = Object.freeze({ timeoutMs: 120_000, bytes: 4 * 1024 * 1024 });
@@ -90,8 +95,10 @@ export async function execute(
     closed = true;
     if (failure) throw failure;
     const decode = (chunks: Buffer[]) => {
-      try { return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)); }
+      const bytes = Buffer.concat(chunks);
+      try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
       catch { throw new CliFailure("malformed"); }
+      finally { bytes.fill(0); }
     };
     const diagnostics = decode(stderr);
     if (purpose === "auth") {
@@ -105,6 +112,8 @@ export async function execute(
     throw failure ?? (error instanceof CliFailure ? error : new CliFailure("process"));
   } finally {
     closed = true;
+    for (const chunk of authOutput) chunk.fill(0);
+    for (const chunk of stderr) chunk.fill(0);
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
   }

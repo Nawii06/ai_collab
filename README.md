@@ -58,6 +58,24 @@ npm run dev
 
 **개발 대화와 앱의 실행 계정은 별개로 점검합니다.** VS Code에서 GPT가 응답해도 완성할 앱의 Codex CLI나 Claude Code가 설치·인증됐다는 증거는 되지 않습니다. 본인 구독과 추가 과금 차단을 확인할 수 없으면 실연동은 보류하고 모의 개발을 이어갑니다. [계정 기준](ACCOUNT_POLICY.md)을 먼저 확인하세요.
 
+### Windows 전용 프로필과 실연동 전 진단
+
+[전용 프로필 격리와 기존 Codex 설정 활용](docs/profile-isolation.md)에 Windows 저장 위치, 접근 권한, 지침 적용 범위와 복구 방법을 정리했습니다.
+
+- `npm run check:live`는 준비 상태 안내만 표시합니다. 기본 앱과 `npm run demo`는 모의 전용입니다.
+- `npm run check:profile`은 선택한 경우에만 개인 Codex의 모델·추론 강도와 허용된 지침을 읽어 GPT 모의 요청 2건에 적용합니다. Windows에서 Python 3.11 이상이 필요합니다. 기존 설정과 전용 프로필은 변경하지 않습니다. 실제 계정 조회와 모델 요청은 없습니다.
+- `npm run test:isolation`은 Windows에서 서명과 버전을 확인한 두 CLI를 빈 임시 프로필로 실행합니다. 로그인이나 모델 요청 없이 비로그인 상태, 반복 조회, 상위 폴더 지침 차단과 임시 폴더 정리를 확인합니다. 시스템 드라이브에 임시 폴더를 만들 수 있어야 합니다.
+- 전용 로그인에 동의한 경우 프로젝트에서 `npm run build` 후 아래 두 명령을 한 번에 하나씩 실행합니다. 각각 공식 브라우저에서 구독 계정으로 로그인합니다. 인증 링크나 코드를 공유하지 마세요. 공식 CLI가 Windows 로컬 앱 데이터의 `AI-Collab-CLI` 아래 각 전용 폴더에서 로그인을 관리합니다. 개인 개발 프로필이나 그 인증 파일을 복사하지 마세요.
+
+```powershell
+powershell.exe -NoProfile -File scripts/isolation.ps1 login-codex
+powershell.exe -NoProfile -File scripts/isolation.ps1 login-claude
+```
+
+로그인용 브라우저가 별도 데이터를 만들면 각 전용 폴더의 `login-browser`에 남을 수 있습니다. 로그인 전용 환경은 모델과 진단 명령에 전달하지 않습니다. 해당 브라우저에서는 로그인만 진행한 뒤 창을 닫아 주세요.
+
+계정 조회에 동의한 경우에만 `npm run check:accounts`를 실행합니다. 상태 조회 중 두 서비스와 통신할 수 있습니다. 구독 로그인 방식을 확인하고 각 계정·작업 공간·플랜을 두 번 비교합니다. 화면에는 판정만 표시합니다. 앞선 실행과 비교할 식별자나 승인을 저장하지 않습니다. 이 명령으로 모델 호출이 허용되지는 않습니다. 한도·추가 결제 차단은 [사용량 화면](ISSUES.md)에서 따로 확인합니다.
+
 ## 3. 대화를 바꿀 때
 
 ```text

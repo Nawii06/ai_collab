@@ -1,0 +1,105 @@
+// Windows 전용. isolation.ps1에서 서명·게시자·관리 정책을 확인한 뒤에만 호출한다.
+// 대화형 로그인과 읽기 전용 비교만 제공하며 모델 실행 경로가 없다.
+import { spawnSync } from "node:child_process";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname, join, parse } from "node:path";
+import { checkAccount } from "../dist/providers/account.js";
+import { checkedVersions, subscriptionLogin } from "../dist/providers/isolation.js";
+import { execute } from "../dist/providers/process.js";
+import { isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
+
+function requireSafe(ok) {
+  if (!ok) throw Error("격리 확인 실패");
+}
+function folder(dir, create = false) {
+  if (create) {
+    try { mkdirSync(dir); } catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+  const entry = lstatSync(dir, { bigint: true });
+  requireSafe(entry.isDirectory() && !entry.isSymbolicLink() && realpathSync.native(dir) === dir);
+  return entry;
+}
+
+async function diagnose(action, provider, trust) {
+  const login = action === "login-" + provider;
+  const executable = trust.executables[provider];
+  const home = trust.profiles[provider];
+  folder(home, login);
+  folder(join(home, provider === "codex" ? ".codex" : ".claude"), login);
+  const options = {
+    cwd: trust.workRoot, shell: false,
+    env: isolatedEnv(provider, trust.systemRoot, home, trust.workRoot),
+  };
+  const version = spawnSync(executable, ["--version"], {
+    ...options, windowsHide: true, timeout: 12000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+  requireSafe(version.status === 0 && !version.stderr.trim() &&
+    version.stdout.trim().split(/\s+/).includes(checkedVersions[provider]));
+  const status = await execute(windowsDriver(trust), { provider, executable, purpose: "auth", input: "" },
+    AbortSignal.timeout(20000), { timeoutMs: 15000, bytes: 65536 });
+  if (login && status.auth === "signed_out") {
+    requireSafe(process.stdin.isTTY && process.stdout.isTTY);
+    console.log(provider, "공식 구독 로그인 · API 키 또는 추가 결제를 선택하지 마세요.");
+    // 브라우저는 로그인 명령보다 오래 실행될 수 있어 단기 작업 폴더를 공유하지 않는다.
+    const env = loginEnv(provider, trust.systemRoot, home);
+    folder(env.LOCALAPPDATA, true);
+    folder(env.TEMP, true);
+    const child = spawnSync(executable, subscriptionLogin(provider), { ...options, env, stdio: "inherit" });
+    requireSafe(child.status === 0);
+    console.log(provider, "로그인 절차 종료 · 계정 대조는 따로 진행합니다.");
+    return;
+  }
+  if (status.auth !== "subscription") {
+    console.log(provider, status.auth === "signed_out" ? "전용 프로필 로그인 필요" : "구독 인증 방식 확인 불가");
+    process.exitCode = 1;
+    return;
+  }
+  if (login) {
+    console.log(provider, "이미 구독 로그인됨 · 기존 로그인을 유지합니다.");
+    return;
+  }
+  await checkAccount(windowsAccountDriver(trust), { provider, executable, version: checkedVersions[provider] },
+    AbortSignal.timeout(35000));
+  console.log(provider, "구독 인증 · 계정과 작업 공간 연속 2회 일치");
+}
+
+async function main() {
+  const [action, ...paths] = process.argv.slice(2);
+  requireSafe(process.platform === "win32" && paths.length === 5 && !("CI" in process.env) &&
+    ["accounts", "check-codex", "check-claude", "login-codex", "login-claude"].includes(action));
+  const [systemRoot, codex, claude, local, parent] = paths.map(p => realpathSync.native(p));
+  const volume = parse(systemRoot).root;
+  requireSafe(/^[A-Z]:\\$/i.test(volume) && /^[A-Z]:\\/i.test(local));
+  const base = join(local, "AI-Collab-CLI");
+  folder(base, action.startsWith("login-"));
+  const profiles = { codex: join(base, "codex"), claude: join(base, "claude") };
+  requireSafe(dirname(parent) === volume && /^ai-collab-private-[a-f0-9]{32}$/.test(basename(parent)));
+  const workRoot = mkdtempSync(join(parent, "ai-collab-check-"));
+  const owned = folder(workRoot);
+  try {
+    for (const provider of ["codex", "claude"]) {
+      if (action !== "accounts" && action !== "login-" + provider && action !== "check-" + provider) continue;
+      try {
+        await diagnose(action, provider, { profiles, workRoot, systemRoot, executables: { codex, claude } });
+      } catch (error) {
+        const reasons = {
+          ENOENT: "전용 프로필 없음", account_changed: "계정 변경 감지",
+          account_unknown: "계정 또는 작업 공간을 확인할 수 없음",
+          denied: "자동 설정 또는 실행 격리 확인 필요", cleanup: "작업 폴더 회수 확인 필요",
+        };
+        console.error(provider, Object.hasOwn(reasons, error.code) ? reasons[error.code] : "준비 조건 미충족");
+        process.exitCode = 1;
+      }
+    }
+  } finally {
+    const current = folder(workRoot);
+    requireSafe(current.ino === owned.ino && current.dev === owned.dev && dirname(workRoot) === parent &&
+      /^ai-collab-check-[a-z0-9]{6}$/i.test(basename(workRoot)));
+    rmSync(workRoot, { recursive: true, maxRetries: 3, retryDelay: 150 });
+  }
+  console.log("모델 호출 0건 · 과금 조건은 별도 확인 필요");
+}
+main().catch(() => {
+  console.error("전용 프로필 또는 격리 경로 확인 필요 · 모델 실행 보류");
+  process.exitCode = 1;
+});

@@ -118,9 +118,10 @@ export function parseAuth(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unknown";
   const status = parsed as Record<string, unknown>;
   if (status.expired === true) return "expired";
-  if (status.error) return typeof status.error === "string" ? authProblem(status.error) : "unknown";
+  if (status.expired != null && status.expired !== false) return "unknown";
+  if (status.error != null) return typeof status.error === "string" ? authProblem(status.error) : "unknown";
   if (status.loggedIn === false) return "signed_out";
-  if ((status.apiKeySource && status.apiKeySource !== "none") ||
+  if ((status.apiKeySource != null && status.apiKeySource !== "none") ||
       (typeof status.authMethod === "string" && /api[ _-]?key/i.test(status.authMethod))) return "api_key";
   if (status.apiProvider !== undefined && status.apiProvider !== "firstParty") return "alternative";
   if (typeof status.authMethod === "string" && status.authMethod !== "claude.ai") {

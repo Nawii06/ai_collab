@@ -2,15 +2,17 @@ import assert from "node:assert/strict";
 import childProcess, { type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
+import { win32 as path } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
+import { accountQuery } from "../src/providers/account.ts";
 import { cliArgs, execute, type Command } from "../src/providers/process.ts";
-import { windowsDriver, type WindowsTrust } from "../src/providers/windows.ts";
+import { isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, type WindowsTrust } from "../src/providers/windows.ts";
 
 const trust: WindowsTrust = {
   executables: { codex: "C:\\도구 폴더\\codex.exe", claude: "C:\\도구 폴더\\claude.exe" },
   workRoot: "C:\\격리\\작업",
-  userProfile: "C:\\합성 프로필",
+  profiles: { codex: "C:\\합성 프로필\\GPT", claude: "C:\\합성 프로필\\Claude" },
   systemRoot: "C:\\Windows",
 };
 const command: Command = {
@@ -19,32 +21,70 @@ const command: Command = {
 };
 const cwd = trust.workRoot + "\\ai-collab-fK30yT";
 const taskkill = "C:\\Windows\\System32\\taskkill.exe";
+const account = (provider: Command["provider"]): Command => ({
+  provider, purpose: "auth", executable: trust.executables[provider], args: cliArgs(provider, "auth"), input: "",
+});
 
 function sandbox(t: TestContext) {
   t.mock.property(process, "platform", "win32");
   const state = {
     parentFiles: [] as string[],
     redirect: "",
+    link: "",
+    replaced: "",
+    entries: new Set<string>(),
+    head: "",
+    beforeLaunch: () => {},
     created: [] as string[],
     removed: [] as string[],
     calls: [] as { file: string; args: string[]; options: SpawnOptions }[],
     killCode: 0,
     start: () => {},
   };
-  t.mock.method(fs, "lstat", async (name: string) => ({
-    isDirectory: () => !name.endsWith(".exe"), isFile: () => name.endsWith(".exe"),
-    isSymbolicLink: () => false,
-  }));
+  let created = false;
+  t.mock.method(fs, "lstat", async (name: string, options?: unknown) => {
+    if (!options && !state.entries.has(name)) throw Object.assign(new Error(), { code: "ENOENT" });
+    return {
+    isDirectory: () => !/\.exe$|\\HEAD$/.test(name), isFile: () => /\.exe$|\\HEAD$/.test(name),
+    isSymbolicLink: () => name === state.link,
+    dev: 1n, ino: name === state.replaced ? 2n : 1n, nlink: 1n,
+    size: name.endsWith("\\HEAD") ? BigInt(Buffer.byteLength(state.head)) : 0n,
+    };
+  });
   t.mock.method(fs, "realpath", async (name: string) => name === state.redirect ? "C:\\다른 폴더" : name);
-  t.mock.method(fs, "readdir", async (name: string) => name === "C:\\격리" ? state.parentFiles : []);
-  t.mock.method(fs, "mkdtemp", async (prefix: string) => prefix + "fK30yT");
-  t.mock.method(fs, "mkdir", async (name: string) => state.created.push(name));
-  t.mock.method(fs, "writeFile", async (name: string) => state.created.push(name));
-  t.mock.method(fs, "rm", async (name: string) => state.removed.push(name));
+  t.mock.method(fs, "readdir", async (name: string) => {
+    if (name === trust.workRoot && created) state.beforeLaunch();
+    if (name === "C:\\격리") return state.parentFiles;
+    return [...state.entries].filter(entry => path.dirname(entry) === name).map(entry => path.basename(entry));
+  });
+  t.mock.method(fs, "mkdtemp", async (prefix: string) => {
+    created = true;
+    return prefix + "fK30yT";
+  });
+  const add = (name: string) => {
+    state.created.push(name);
+    state.entries.add(name);
+  };
+  t.mock.method(fs, "mkdir", async (name: string) => add(name));
+  t.mock.method(fs, "writeFile", async (name: string, value: string) => {
+    add(name);
+    state.head = value;
+  });
+  t.mock.method(fs, "readFile", async (name: string) => {
+    assert.equal(name, cwd + "\\.git\\HEAD");
+    return state.head;
+  });
+  t.mock.method(fs, "rm", async (name: string) => {
+    state.removed.push(name);
+    state.entries.clear();
+    state.head = "";
+    created = false;
+  });
   const child = Object.assign(new EventEmitter(), {
     pid: 4242, exitCode: null, signalCode: null, kill: t.mock.fn(),
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
   });
+  state.start = () => { child.emit("close", 0); };
   t.mock.method(childProcess, "spawn", (file: string, args: string[], options: SpawnOptions) => {
     state.calls.push({ file, args, options });
     if (file !== taskkill) {
@@ -76,10 +116,10 @@ test("T02-A | Windows 대역에서 고정 인수·표준 입력·환경 격리�
   assert.equal(child.stdin.read().toString(), command.input);
   assert.deepEqual(state.calls, [{
     file: trust.executables.codex,
-    args: ["exec", "--json", "--sandbox", "read-only", "-"],
+    args: cliArgs("codex", "model"),
     options: {
       cwd, shell: false, windowsHide: true,
-      env: { SystemRoot: trust.systemRoot, PATH: "C:\\Windows\\System32", USERPROFILE: trust.userProfile, TEMP: cwd, TMP: cwd },
+      env: isolatedEnv("codex", trust.systemRoot, trust.profiles.codex, cwd),
     },
   }]);
   assert.deepEqual(state.created, ["", "\\objects", "\\refs", "\\HEAD"].map(s => cwd + "\\.git" + s));
@@ -89,10 +129,7 @@ test("T02-A | Windows 대역에서 고정 인수·표준 입력·환경 격리�
 test("T02-A | Claude 상태 확인 대역은 작업 본문을 받지 않고 Git 파일을 만들지 않는다", async t => {
   const { state, child } = sandbox(t);
   state.start = () => { child.emit("close", 1); };
-  const auth: Command = {
-    provider: "claude", purpose: "auth", executable: trust.executables.claude,
-    args: ["auth", "status"], input: "",
-  };
+  const auth = account("claude");
   const code = await windowsDriver(trust).run(auth, new AbortController().signal, () => {});
   assert.equal(code, 1);
   assert.equal(child.stdin.read(), null);
@@ -128,7 +165,7 @@ test("T02-B | 신뢰 설정 누락, 실행 경로·인수 변조, 상위 지침,
     assert.rejects(driver.run(job, new AbortController().signal, () => {}), { code: "denied" });
   await run(windowsDriver());
   await run(undefined, { ...command, executable: "C:\\다른 폴더\\codex.exe" });
-  await run(undefined, { ...command, args: ["exec", "--json"] });
+  await run(undefined, { ...command, args: [...cliArgs("codex", "model"), "--other"] });
   await run(windowsDriver({ ...trust, workRoot: "\\\\server\\share" }));
   await run(windowsDriver({ ...trust, workRoot: "C:\\격리\\..\\우회" }));
   state.parentFiles = ["AGENTS.md"];
@@ -159,5 +196,195 @@ test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인
   await assert.rejects(windowsDriver(trust).run(command, new AbortController().signal, () => {}),
     { code: "process", message: "실행기를 시작하거나 통신할 수 없습니다." });
   assert.equal(state.calls[1]?.file, taskkill);
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | 지정한 Windows 변수와 Claude의 네 가지 격리 설정만 전달한다", () => {
+  const { systemRoot, profiles: { codex: userProfile } } = trust;
+  const common = { SystemRoot: systemRoot, USERPROFILE: userProfile, HOME: userProfile, PATH: "C:\\Windows\\System32", TEMP: cwd, TMP: cwd };
+  assert.deepEqual(isolatedEnv("codex", systemRoot, userProfile, cwd), {
+    ...common, CODEX_HOME: path.join(userProfile, ".codex"),
+  });
+  assert.deepEqual(isolatedEnv("claude", systemRoot, userProfile, cwd), {
+    ...common, CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
+    CLAUDE_CODE_SAFE_MODE: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1",
+  });
+  assert.throws(() => isolatedEnv("codex", systemRoot + ";C:\\다른 폴더", userProfile, cwd));
+});
+
+test("T02-B | 로그인 브라우저의 로컬 자료와 임시 파일은 제공자별 전용 경로에만 둔다", () => {
+  for (const provider of ["codex", "claude"] as const) {
+    const home = trust.profiles[provider];
+    const login = loginEnv(provider, trust.systemRoot, home);
+    assert.equal(login.LOCALAPPDATA, path.join(home, "login-browser"));
+    assert.equal(login.APPDATA, login.LOCALAPPDATA);
+    assert.equal(login.TEMP, path.join(login.LOCALAPPDATA, "temp"));
+    assert.equal(login.TMP, login.TEMP);
+    assert.equal(login.USERPROFILE, home);
+    assert.ok(!JSON.stringify(login).includes("ai-collab-"));
+    const runtime = isolatedEnv(provider, trust.systemRoot, home, cwd);
+    assert.ok(!("LOCALAPPDATA" in runtime) && !("APPDATA" in runtime));
+    assert.equal(runtime.TEMP, cwd);
+  }
+});
+
+test("T02-B | 두 프로필과 작업 폴더가 겹치면 어느 쪽도 실행하지 않는다", async t => {
+  const { state } = sandbox(t);
+  for (const claude of [trust.profiles.codex.toUpperCase(), path.dirname(trust.profiles.codex),
+    path.join(trust.profiles.codex, "중첩"), trust.workRoot, trust.systemRoot]) {
+    const driver = windowsAccountDriver({ ...trust, profiles: { ...trust.profiles, claude } });
+    for (const provider of ["codex", "claude"] as const) {
+      await assert.rejects(driver.run(account(provider), new AbortController().signal, () => {}), { code: "denied" });
+    }
+  }
+  assert.equal(state.calls.length, 0);
+});
+
+test("T02-B | Codex 자동 설정과 Claude 관리 파일이 존재하면 내용을 열지 않고 중단한다", async t => {
+  const { state } = sandbox(t);
+  for (const [provider, location] of [
+    ["codex", path.join(trust.profiles.codex, ".codex", "config.toml")],
+    ["codex", path.join(trust.profiles.codex, ".codex", ".env")],
+    ["codex", path.join(trust.profiles.codex, ".codex", "hooks.json")],
+    ["claude", path.join(trust.profiles.claude, ".claude", "settings.json")],
+    ["claude", path.join(trust.profiles.claude, ".claude", "rules")],
+    ["claude", "C:\\Program Files\\ClaudeCode\\managed-mcp.json"],
+    ["claude", "C:\\Program Files\\ClaudeCode\\managed-settings.d"],
+  ] as const) {
+    state.entries.add(location);
+    await assert.rejects(windowsAccountDriver(trust).run(account(provider), new AbortController().signal, () => {}),
+      { code: "denied" });
+    state.entries.clear();
+  }
+  assert.equal(state.calls.length, 0);
+});
+
+test("T02-B | 상위 지침, MCP, 실행 직전 생긴 자동 설정은 계정 조회도 차단한다", async t => {
+  const { state } = sandbox(t);
+  const driver = windowsAccountDriver(trust);
+  for (const file of [".AGENTS", ".mcp", ".Mcp.json", "MCP.json", "AGENTS.override.md", "CLAUDE.local.md", ".claude-plugin"]) {
+    state.parentFiles = [file];
+    await assert.rejects(driver.run(account("claude"), new AbortController().signal, () => {}), { code: "denied" });
+  }
+  assert.deepEqual(state.created, []);
+  state.parentFiles = [];
+  state.beforeLaunch = () => { state.parentFiles.push(".codex"); };
+  await assert.rejects(driver.run(account("codex"), new AbortController().signal, () => {}), { code: "denied" });
+  assert.equal(state.calls.length, 0);
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | 비어 있던 작업 공간과 임시 Git 구조가 바뀌면 실행하지 않는다", async t => {
+  const { state } = sandbox(t);
+  const driver = windowsDriver(trust);
+  for (const file of ["AGENTS.md", ".git\\config", ".git\\hooks", ".git\\refs\\heads", ".git\\objects\\info"]) {
+    state.beforeLaunch = () => state.entries.add(path.join(cwd, file));
+    await assert.rejects(driver.run(command, new AbortController().signal, () => {}), { code: "denied" });
+  }
+  state.beforeLaunch = () => { state.head = "ref: refs/heads/test\n"; };
+  await assert.rejects(driver.run(command, new AbortController().signal, () => {}), { code: "denied" });
+  state.beforeLaunch = () => state.entries.add(path.join(cwd, ".claude"));
+  await assert.rejects(driver.run(account("claude"), new AbortController().signal, () => {}), { code: "denied" });
+  assert.equal(state.calls.length, 0);
+});
+
+test("T02-B | 링크와 실행 파일 교체를 거부하고 주인이 달라진 작업 폴더를 삭제하지 않는다", async t => {
+  const { state } = sandbox(t);
+  const run = () => windowsDriver(trust).run(command, new AbortController().signal, () => {});
+  state.beforeLaunch = () => { state.link = cwd + "\\.git\\HEAD"; };
+  await assert.rejects(run(), { code: "denied" });
+  state.link = "";
+  state.beforeLaunch = () => { state.redirect = cwd + "\\.git\\refs"; };
+  await assert.rejects(run(), { code: "denied" });
+  state.redirect = "";
+  state.beforeLaunch = () => { state.replaced = trust.executables.codex; };
+  await assert.rejects(run(), { code: "denied" });
+  state.replaced = "";
+  state.beforeLaunch = () => { state.replaced = cwd; };
+  await assert.rejects(run(), { code: "cleanup" });
+  assert.equal(state.calls.length, 0);
+  assert.deepEqual(state.removed, [cwd, cwd, cwd]);
+});
+
+test("T02-B | 계정 조회 전용 실행기는 모델 요청, 임의 인수와 입력을 받지 않는다", async t => {
+  const { state } = sandbox(t);
+  const driver = windowsAccountDriver(trust);
+  const auth = account("codex");
+  for (const request of [command, { ...auth, args: accountQuery("codex").args }, { ...auth, input: "임의 지시" }]) {
+    await assert.rejects(driver.run(request, new AbortController().signal, () => {}), { code: "denied" });
+  }
+  assert.equal(state.calls.length, 0);
+  assert.deepEqual(state.created, []);
+});
+
+test("T02-B | Claude 계정 조회 대역은 고정 인수와 빈 입력만 사용한다", async t => {
+  const { state, child } = sandbox(t);
+  const result = await windowsAccountDriver(trust).run(account("claude"), new AbortController().signal, () => {});
+  assert.equal(result, 0);
+  assert.equal(child.stdin.read(), null);
+  assert.equal(child.stdin.writableEnded, true);
+  assert.deepEqual(state.calls[0]?.args, accountQuery("claude").args);
+  assert.deepEqual(state.calls[0]?.options.env, isolatedEnv("claude", trust.systemRoot, trust.profiles.claude, cwd));
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | Codex 계정 조회는 알림과 한글 분할을 처리하며 응답 ID 순서대로만 쓴다", async t => {
+  const { state, child } = sandbox(t);
+  const query = accountQuery("codex");
+  const split = query.input.indexOf("\n") + 1;
+  const writes: [string, boolean][] = [];
+  const inspect = () => writes.push([child.stdin.read()?.toString() ?? "", child.stdin.writableEnded]);
+  const first = Buffer.from('{"method":"notice","params":"안내"}\n{"id":1,"result":{}}\r\n');
+  const second = Buffer.from('{"id":2,"result":{"account":null}}\n');
+  const middle = first.indexOf("안") + 1;
+  state.start = () => {
+    inspect();
+    child.stdout.write(first.subarray(0, middle));
+    inspect();
+    child.stdout.write(first.subarray(middle));
+    inspect();
+    child.stdout.write(second);
+    inspect();
+    child.emit("close", 0);
+  };
+  const received: Uint8Array[] = [];
+  const code = await windowsAccountDriver(trust).run(account("codex"), new AbortController().signal,
+    (_channel, data) => received.push(data));
+  assert.equal(code, 0);
+  assert.deepEqual(writes, [
+    [query.input.slice(0, split), false], ["", false], [query.input.slice(split), false], ["", true],
+  ]);
+  assert.deepEqual(Buffer.concat(received), Buffer.concat([first, second]));
+  assert.deepEqual(state.calls[0]?.args, query.args);
+  assert.deepEqual(state.calls[0]?.options.env, isolatedEnv("codex", trust.systemRoot, trust.profiles.codex, cwd));
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+for (const [name, data, code] of [
+  ["순서 위반", '{"id":2,"result":{}}\n', "malformed"],
+  ["검증 불가", '{"id":1}\n', "malformed"],
+  ["초기화 오류", '{"id":1,"error":{}}\n', "provider_error"],
+  ["UTF-8 손상", Buffer.from([0xff]), "malformed"],
+  ["합산 출력 초과", Buffer.alloc(65536), "overflow"],
+] as const) {
+  test("T02-B | 계정 조회 중 " + name + " 발생 시 다음 입력 없이 종료한다", async t => {
+    const { state, child } = sandbox(t);
+    state.start = () => {
+      child.stderr.write("x");
+      child.stdout.write(data);
+    };
+    await assert.rejects(windowsAccountDriver(trust).run(account("codex"), AbortSignal.timeout(1000), () => {}),
+      { code });
+    assert.equal(child.stdin.read().toString(), accountQuery("codex").input.split("\n")[0] + "\n");
+    assert.equal(state.calls[1]?.file, taskkill);
+    assert.deepEqual(state.removed, [cwd]);
+  });
+}
+
+test("T02-B | 계정 결과 없이 정상 종료 코드만 온 경우 성공으로 처리하지 않는다", async t => {
+  const { state } = sandbox(t);
+  await assert.rejects(windowsAccountDriver(trust).run(account("codex"), new AbortController().signal, () => {}),
+    { code: "incomplete" });
   assert.deepEqual(state.removed, [cwd]);
 });

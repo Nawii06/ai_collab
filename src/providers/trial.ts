@@ -7,7 +7,8 @@ import { CliFailure, type FailureCode } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { ProcessDriver } from "./process.ts";
 import type { BlockCode } from "./readiness.ts";
-import { windowsDriver, type WindowsTrust } from "./windows.ts";
+import { windowsAccountDriver, windowsDriver, type WindowsTrust } from "./windows.ts";
+import { bindAccounts } from "./account.ts";
 
 const sample = { applicants: 10, cancelled: 1, unitPrice: 2_000_000 };
 const expected = verifyBudget(sample);
@@ -47,7 +48,9 @@ function extract(text: string, draft: boolean): Totals {
   throw new CliFailure("mismatch");
 }
 
-async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSignal): Promise<Report> {
+type Accounts = Awaited<ReturnType<typeof bindAccounts>>;
+
+async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSignal, accounts?: Accounts): Promise<Report> {
   const mode = driver.mode;
   const taskId = randomUUID();
   const events: CliEvent[] = [];
@@ -64,6 +67,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
   };
   try {
     if (signal.aborted) throw new CliFailure("cancelled");
+    if (mode === "live" && !accounts) throw new CliFailure("denied");
     const original = { codex: inspectProfile("codex", inspect), claude: inspectProfile("claude", inspect) };
     const recheck: Inspect = provider => {
       const current = inspectProfile(provider, inspect);
@@ -74,7 +78,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
       return current;
     };
     // 한쪽이라도 조건이 바뀌면 상대에게 넘기는 단계도 보류한다.
-    // 프로필 검사만 반복하고 인증 명령은 해당 요청 대상에만 실행한다.
+    // 대상의 인증 방식 확인과 별도로, 전송 전 두 계정이 승인 시점과 같은지 검사한다.
     const inspectPair: Inspect = provider => {
       const current = recheck(provider);
       recheck(provider === "codex" ? "claude" : "codex");
@@ -103,28 +107,34 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
     // 두 인증이 모두 확인될 때까지 모델 요청은 시작하지 않는다.
     const draft = await prepare("codex", "산출표 초안을 작성하세요.", true);
     const verify = await prepare("claude", "취소 인원을 제외해 독립 검산하세요.");
+    if (accounts) await accounts.verify();
     const writer = draft();
     const reviewer = verify();
     const [first, second] = await Promise.allSettled([send(writer), send(reviewer)]);
     if (first.status === "rejected") throw first.reason;
     if (second.status === "rejected") throw second.reason;
     const review = await prepare("claude", "초안을 대조하고 정정하세요. " + JSON.stringify(first.value));
+    if (accounts) await accounts.verify();
     const checked = await send(review());
     const revise = await prepare("codex", "검토 결과를 반영해 확정하세요. " + JSON.stringify(checked));
+    if (accounts) await accounts.verify();
     const result = await send(revise());
+    if (accounts) await accounts.verify();
     return { mode, modelCalls, events, status: "completed", result };
   } catch (error) {
     const cause = error instanceof Blocked || error instanceof CliFailure ? error : new CliFailure("denied");
     const status = cause.code === "cancelled" ? "cancelled"
-      : cause instanceof Blocked || cause.code === "denied" ? "blocked" : "failed";
+      : cause instanceof Blocked || ["denied", "account_changed", "account_unknown"].includes(cause.code) ? "blocked" : "failed";
     const prefix = cause instanceof Blocked ? (cause.provider === "codex" ? "Codex " : "Claude Code ") : "";
     return { mode, modelCalls, events, status, code: cause.code, message: prefix + cause.message };
+  } finally {
+    accounts?.close();
   }
 }
 
-export function runMockTrial(driver: MockProcess, inspect: Inspect, signal = new AbortController().signal) {
+export function runMockTrial(driver: MockProcess, inspect: Inspect, signal = new AbortController().signal, accounts?: Accounts) {
   if (driver.mode !== "mock") throw new CliFailure("denied");
-  return exchange(driver, inspect, signal);
+  return exchange(driver, inspect, signal, accounts);
 }
 
 // 신뢰 경로와 점검 근거는 승인된 호스트에서만 주입한다. 명령행이나 환경 변수로 받지 않는다.
@@ -143,15 +153,31 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   const controller = new AbortController();
   terminal.on("SIGINT", () => controller.abort());
+  let accounts: Accounts | undefined;
   try {
+    const { trust } = setup;
+    const inspect: Inspect = provider => {
+      const profile = setup.inspect(provider);
+      if (profile.executable !== trust.executables[provider]) throw new CliFailure("denied");
+      return profile;
+    };
+    const identity = windowsAccountDriver(trust);
+    const driver = windowsDriver(trust);
+    const permission = await terminal.question(
+      "현재 두 구독의 계정·작업 공간을 비교합니다. 공식 도구의 상태 조회 중 서비스와 통신할 수 있습니다. " +
+      "모델 호출 없이 조회하려면 '계정 확인'을 입력하세요. ", { signal: controller.signal });
+    if (permission !== "계정 확인") return denied("계정 상태 조회 동의가 없어 중단했습니다.");
+    accounts = await bindAccounts(identity, inspect, controller.signal);
     const reply = await terminal.question(disclosure +
       "\n본인 구독·추가 과금 차단을 확인하고 이 시험 한 번에 동의하면 '예산 A 승인'을 입력하세요. ",
       { signal: controller.signal });
     if (reply !== "예산 A 승인") return denied("시험 승인이 없어 중단했습니다.");
-    return await exchange(windowsDriver(setup.trust), setup.inspect, controller.signal);
-  } catch {
+    return await exchange(driver, inspect, controller.signal, accounts);
+  } catch (error) {
+    if (error instanceof CliFailure || error instanceof Blocked) return denied(error.message);
     return denied("대화형 승인을 확인할 수 없습니다.");
   } finally {
+    accounts?.close();
     terminal.close();
   }
 }
