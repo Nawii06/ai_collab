@@ -1,0 +1,45 @@
+import { won, type BudgetInput } from "./core/budget.ts";
+import { BudgetTask } from "./core/task.ts";
+import { mockClaude, mockCodex } from "./providers/mock.ts";
+
+const example: BudgetInput = { applicants: 10, cancelled: 1, unitPrice: 2_000_000 };
+
+export async function runDemo(input: BudgetInput = example): Promise<BudgetTask> {
+  const work = new BudgetTask();
+  await work.run(input, { codex: mockCodex, claude: mockClaude });
+  return work;
+}
+
+export function formatDemo(work: BudgetTask): string {
+  const lines = [`[모의 실행] AI 협업실 · 작업 ${work.task.taskId}`];
+  for (const event of work.events) {
+    const participant = event.source === "codex" ? "Codex 작성자" : "Claude Code 검토자";
+    lines.push(`[${participant} · 시도 ${event.attemptId}] ${event.summary}`);
+  }
+  if (work.result) {
+    const { eligible, amount, reduction } = work.result;
+    const change = reduction === 0 ? "초안과 금액 동일" : `초안 대비 ${won(reduction)} 감소`;
+    lines.push(`[코드 검산] 지급 대상 ${eligible}명, 지급 예정액 ${won(amount)}, ${change}`);
+    lines.push("[완료] 실제 지급과 외부 전송은 하지 않았습니다.");
+  } else if (work.status === "cancelled") {
+    lines.push("[취소] 이전 응답을 보존했습니다.");
+  } else {
+    lines.push(`[실패] ${work.error ?? "검산 결과가 없습니다."}`);
+  }
+  return lines.join("\n");
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (args.length !== 0 && (args.length !== 3 || !args.every(arg => /^\d+$/.test(arg)))) {
+    console.error("[모의 실행 실패] 사용법은 npm run demo -- 신청인원 취소인원 단가입니다. 각 값은 0 이상의 정수로 입력하세요.");
+    process.exitCode = 1;
+  } else {
+    const input = args.length === 0 ? example : {
+      applicants: Number(args[0]), cancelled: Number(args[1]), unitPrice: Number(args[2]),
+    };
+    const work = await runDemo(input);
+    console.log(formatDemo(work));
+    if (work.status !== "completed") process.exitCode = 1;
+  }
+}

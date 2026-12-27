@@ -1,0 +1,36 @@
+# npm, 컴파일, 시험 및 Windows 설치물
+node_modules/
+dist/
+build/
+out/
+release/
+coverage/
+*.tsbuildinfo
+*.exe
+*.msi
+*.blockmap
+*.zip
+
+# 작업 자료, 계정 설정, 로컬 저장소
+data/
+private/
+user-data/
+artifacts/
+.env
+.env.*
+.npmrc
+.codex/
+.claude/
+*.local.*
+*.pem
+*.key
+*.pfx
+*.sqlite*
+*.db
+*.db-*
+
+# 진단 기록
+logs/
+*.log
+*.dmp
+*.trace
