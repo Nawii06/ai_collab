@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --permission --allow-fs-read=. --test --test-isolation=none \"tests/*.test.ts\"",
     "build": "tsc -p tsconfig.build.json",
-    "demo": "npm run build && node dist/demo.js"
+    "demo": "npm run build && node dist/demo.js",
+    "check:live": "npm run build && node dist/check-live.js"
   },
   "devDependencies": {
     "@types/node": "24.19.1",

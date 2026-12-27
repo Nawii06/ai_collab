@@ -1,0 +1,36 @@
+import { won } from "./core/budget.ts";
+import { disclosure, runLiveTrial, type VerifiedSetup } from "./providers/trial.ts";
+
+export async function checkLive(
+  args: readonly string[], setup?: VerifiedSetup,
+): Promise<{ text: string; exitCode: number }> {
+  if (args.length === 0) {
+    return {
+      exitCode: 0,
+      text: [
+        "[준비 안내 · 실연동 보류] CLI 실행, 계정 조회, 모델 요청은 모두 0건입니다.",
+        "Codex와 Claude Code 각각의 설치 경로·버전·지원 옵션 및 격리 설정을 먼저 검증해야 합니다.",
+        "구독 로그인, 한도, 추가 과금 차단 상태는 확인하지 않았습니다.",
+        "별도 승인을 받은 실제 시험의 범위",
+        disclosure,
+        "승인과 검증 전에는 npm test 또는 npm run demo로 모의 실행을 사용하세요.",
+      ].join("\n"),
+    };
+  }
+  // 이 빌드에는 실사용을 승인한 설치 프로필이 없다. 사용자 인수로 신뢰 설정을 만들지 않는다.
+  const report = await runLiveTrial(args, setup);
+  if (report.status !== "completed") {
+    return { exitCode: 1, text: `[실연동 보류] ${report.message} 모델 요청 시도 ${report.modelCalls}건.` };
+  }
+  return {
+    exitCode: 0,
+    text: `[실제 응답 검산] ${report.result.eligible}명, ${won(report.result.amount)}. ` +
+      "사용량과 크레딧 변동을 대조하기 전까지 실사용 판정은 보류합니다.",
+  };
+}
+
+if (import.meta.main) {
+  const result = await checkLive(process.argv.slice(2));
+  console.log(result.text);
+  process.exitCode = result.exitCode;
+}

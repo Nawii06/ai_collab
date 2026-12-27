@@ -1,0 +1,131 @@
+import { win32 } from "node:path";
+import type { Provider } from "../core/contracts.ts";
+
+export type AuthState = "subscription" | "signed_out" | "expired" | "api_key" | "alternative" | "unknown";
+
+// 신뢰 경로·버전·격리 상태는 실행 환경을 확인한 쪽에서 제공한다. 요청 본문에서 받지 않는다.
+export type Readiness = Readonly<{
+  provider: Provider;
+  executable: string | null;
+  trustedPath: string | null;
+  version: string | null;
+  helpVerified: boolean;
+  workspaceIsolated: boolean;
+  gitVerified: boolean;
+  environmentClean: boolean;
+  instructionsDisabled: boolean;
+  hooksDisabled: boolean;
+  mcpDisabled: boolean;
+  pluginsDisabled: boolean;
+  toolsRestricted: boolean;
+  auth: AuthState;
+  subscription: "confirmed" | "unconfirmed";
+  quota: "available" | "exhausted" | "unknown";
+  billing: "blocked" | "possible" | "unknown"; // 추가 결제·자동 충전·보유 크레딧 사용 차단 여부
+}>;
+
+export const blockMessages = {
+  not_installed: "공식 CLI를 찾지 못했습니다.",
+  untrusted_path: "승인된 설치 경로의 실행 파일이 아닙니다.",
+  unverified_version: "설치 버전과 지원 옵션을 먼저 확인하세요.",
+  unsafe_workspace: "격리 작업 폴더와 필요한 Git 작업 공간을 확인하세요.",
+  unsafe_environment: "키나 대체 서버 설정이 없는 격리 환경을 확인하세요.",
+  unsafe_instructions: "자동 지침을 차단했는지 확인하세요.",
+  unsafe_hooks: "자동 실행 훅을 차단했는지 확인하세요.",
+  unsafe_mcp: "MCP 연결을 차단했는지 확인하세요.",
+  unsafe_plugins: "플러그인을 차단했는지 확인하세요.",
+  unsafe_tools: "실행 가능한 도구와 권한을 제한했는지 확인하세요.",
+  signed_out: "공식 CLI에서 구독 계정으로 로그인하세요.",
+  expired: "인증이 만료됐습니다. 공식 CLI에서 다시 로그인하세요.",
+  api_key: "API 키 인증으로는 실행할 수 없습니다.",
+  alternative: "대체 인증 또는 외부 서비스 경로로는 실행할 수 없습니다.",
+  unknown_auth: "구독 로그인 방식을 확인하지 못했습니다.",
+  unconfirmed_subscription: "본인의 구독 상태를 확인하세요.",
+  limit: "사용 한도를 소진했습니다. 한도 회복 후 다시 확인하세요.",
+  unknown_quota: "구독 잔여량을 확인하세요.",
+  billing: "추가 결제 또는 크레딧 차감 가능성이 있습니다.",
+  unknown_billing: "추가 과금과 크레딧 사용 차단 여부를 확인하세요.",
+} as const;
+export type BlockCode = keyof typeof blockMessages;
+
+// 인증 조회도 동일한 실행 파일·격리 검사를 먼저 통과해야 한다.
+export type Profile = Omit<Readiness, "auth">;
+
+export function installationBlock(state: Profile): BlockCode | null {
+  const file = state.executable;
+  if (!file) return "not_installed";
+  if ((state.provider !== "codex" && state.provider !== "claude") ||
+      file !== state.trustedPath || !/^[A-Za-z]:\\/.test(file) ||
+      win32.normalize(file) !== file || /[<>:"|?*\x00-\x1f]|[. ]\\/.test(file.slice(3)) ||
+      win32.basename(file).toLowerCase() !== state.provider + ".exe") return "untrusted_path";
+  if (!state.version || !/^\d+\.\d+\.\d+([+-][\w.-]+)?$/.test(state.version) ||
+      state.helpVerified !== true) return "unverified_version";
+  if (state.workspaceIsolated !== true ||
+      (state.provider === "codex" && state.gitVerified !== true)) return "unsafe_workspace";
+  if (state.environmentClean !== true) return "unsafe_environment";
+  if (state.instructionsDisabled !== true) return "unsafe_instructions";
+  if (state.hooksDisabled !== true) return "unsafe_hooks";
+  if (state.mcpDisabled !== true) return "unsafe_mcp";
+  if (state.pluginsDisabled !== true) return "unsafe_plugins";
+  if (state.toolsRestricted !== true) return "unsafe_tools";
+  return null;
+}
+
+export function preflightBlock(state: Profile): BlockCode | null {
+  const unsafe = installationBlock(state);
+  if (unsafe) return unsafe;
+  if (state.subscription !== "confirmed") return "unconfirmed_subscription";
+  if (state.quota !== "available") return state.quota === "exhausted" ? "limit" : "unknown_quota";
+  if (state.billing !== "blocked") return state.billing === "possible" ? "billing" : "unknown_billing";
+  return null;
+}
+
+export function blockedReason(state: Readiness): BlockCode | null {
+  const block = preflightBlock(state);
+  if (block) return block;
+  switch (state.auth) {
+    case "subscription": return null;
+    case "signed_out": case "expired": case "api_key": case "alternative": return state.auth;
+    default: return "unknown_auth";
+  }
+}
+
+function authProblem(text: string): AuthState {
+  if (/expired|만료/i.test(text)) return "expired";
+  if (/not (?:logged|signed) in|signed out|logged out/i.test(text)) return "signed_out";
+  if (/api[ _-]?key/i.test(text)) return "api_key";
+  if (/bedrock|vertex|foundry|token|third[ -]?party/i.test(text)) return "alternative";
+  return "unknown";
+}
+
+// 원문이나 계정 식별자를 보관하지 않는다. 구독 로그인과 구독 자격 확인은 별개다.
+export function parseAuth(
+  provider: Provider, exitCode: number | null, stdout: string, stderr: string,
+): AuthState {
+  if (provider === "codex") {
+    const text = (stdout + "\n" + stderr).trim();
+    if (exitCode === 0 && /^logged in (?:using|with) ChatGPT\.?$/i.test(text)) return "subscription";
+    return authProblem(text);
+  }
+  if (provider !== "claude") return "unknown";
+  if (stderr.trim()) return authProblem(stderr);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return authProblem(stdout);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unknown";
+  const status = parsed as Record<string, unknown>;
+  if (status.expired === true) return "expired";
+  if (status.error) return typeof status.error === "string" ? authProblem(status.error) : "unknown";
+  if (status.loggedIn === false) return "signed_out";
+  if ((status.apiKeySource && status.apiKeySource !== "none") ||
+      (typeof status.authMethod === "string" && /api[ _-]?key/i.test(status.authMethod))) return "api_key";
+  if (status.apiProvider !== undefined && status.apiProvider !== "firstParty") return "alternative";
+  if (typeof status.authMethod === "string" && status.authMethod !== "claude.ai") {
+    return authProblem(status.authMethod);
+  }
+  return exitCode === 0 && status.loggedIn === true && status.authMethod === "claude.ai"
+    ? "subscription" : "unknown";
+}

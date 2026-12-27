@@ -4,6 +4,19 @@
 
 ## 미출시 앱
 
+### 2026-12-27 · 02 CLI 실행기와 모의 양방향 검산
+
+| 구분 | 내용 |
+|---|---|
+| 목적 | R03 모의 오류 분류·차단, R04 실연동 전 준비. 01 모의 데모 유지. 기준 커밋 `92c89c8`, 의존성 변경 없음 |
+| 진입점 | `package.json`, `src/check-live.ts`. `npm run check:live` 기본 실행은 준비 안내만 출력하며, 승인된 설치 설정이 없어 실제 실행 옵션도 차단한다. |
+| 실행기 | `src/providers/cli.ts`, `src/providers/process.ts`, `src/providers/windows.ts`, `src/providers/mock-process.ts`. 입력별 1회 실행, 표준 입력, 120초·출력 합계 4MiB 상한, Windows 전용 작업 공간과 프로세스 트리 정리, 합성 대역 분리 |
+| 검증·교환 | `src/providers/readiness.ts`, `src/providers/stream.ts`, `src/providers/failure.ts`, `src/providers/trial.ts`. 인증·조건 검사, JSONL 파싱과 오류 분류, 합성 예산 A의 인원·금액만 교환하고 로컬에서 검산 |
+| 시험 | `tests/fixtures/cli.ts`, `tests/fixtures/readiness.ts`, `tests/process.test.ts`, `tests/readiness.test.ts`, `tests/stream.test.ts`, `tests/trial.test.ts`, `tests/windows.test.ts` |
+| 근거 | `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md` 갱신. 01 회귀 20개, T02-A 32개, T02-B 14개 통과. [중간 실패와 재시험](PROGRESS.md) 및 [BUG-002~004](ISSUES.md) 기록 |
+| 계정·자료 | 실제 CLI 실행·계정 조회·모델 호출·외부 전송 없음. Codex 확장 내 파일은 버전 공란, Claude 명령 미발견으로 두 CLI 버전 미확인. T02-L은 Q-02·Q-03과 별도 승인 전까지 미실행 |
+| 되돌리는 방법 | 01 기준과 대조해 이후 사용자 수정이 없는 02 추가 파일만 별도 보관하고 `package.json`의 추가 스크립트와 세 대장의 02 변경만 되돌린다. `dist/`의 02 생성물은 제외하고 다시 빌드한다. 잠금 파일과 01 소스는 그대로 둔다. |
+
 ### 2026-12-27 · 02 착수 전 Git 연결과 01 재검증
 
 - 로컬 Git 저장소를 `main`으로 초기화하고 지정된 공개 저장소를 `origin`으로 등록했다. 첫 등록·조회 시 실행 환경의 제한이 있었으며 재시도 후 두 작업 모두 성공했다.
