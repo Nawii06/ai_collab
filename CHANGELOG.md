@@ -4,6 +4,13 @@
 
 ## 미출시 앱
 
+### 2026-12-27 · 03 착수 전 화면 배치 변경
+
+- 왼쪽 ① 업무요청과 가운데 ② 공동조율은 전체 높이를 쓰고 오른쪽 열만 위 ③ GPT와 아래 ④ Claude로 나눈다. [배치 미리보기](docs/layout.html)는 브라우저에서 열 수 있다.
+- `UI_DESIGN.md`, `prompts/03-ui.md`, `prompts/04-collaboration.md`에 위치와 역할 교체 기준을 맞췄다. `REQUIREMENTS.md`, `TEST_PLAN.md`, `CLAUDE.md`의 검수 기준과 `README.md`, `PROJECT.md`, `DEVELOPMENT_PLAN.md`, `ARCHITECTURE.md`의 안내를 갱신했다.
+- `PROGRESS.md`와 `ISSUES.md`에 미리보기 검사와 남은 앱 검증을 구분했다. 01~02 시험 66개 통과. 앱 코드와 의존성 변경 없음.
+- 되돌릴 때는 `ab679fb`와 비교해 위 문서와 이력에서 이번 배치 변경분만 복원하고 새로 추가한 `docs/layout.html`만 제거한다.
+
 ### 2026-12-27 · 03 착수 전 설치 및 Windows 동작 점검
 
 - 01과 02 구현을 원격에 반영했다. 02 구현 커밋은 `cab54fb`다. 후속 점검 기록은 `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 한정한다.
