@@ -1,5 +1,7 @@
 import { win32 } from "node:path";
 import type { Provider } from "../core/contracts.ts";
+import { CliFailure } from "./failure.ts";
+import { fixedModels } from "./isolation.ts";
 
 export type AuthState = "subscription" | "signed_out" | "expired" | "api_key" | "alternative" | "unknown";
 
@@ -50,6 +52,37 @@ export type BlockCode = keyof typeof blockMessages;
 
 // 인증 조회도 동일한 실행 파일·격리 검사를 먼저 통과해야 한다.
 export type Profile = Omit<Readiness, "auth">;
+
+// 공식 상태 명령에 없는 항목은 현재 작업에 대한 별도 확인이 필요하다.
+// 각 조회 때 양쪽의 최신 확인을 사용한다. 확인이 사라지면 재승인 전까지 보류한다.
+type Quota = Readiness["quota"];
+type Switch = "on" | "off" | "unknown";
+export type UsageCheck = (provider: Provider) => Readonly<{
+  autoReload: Switch;
+} & (
+  | { provider: "codex" }
+  | { provider: "claude"; model: string; effort: string; fiveHour: Quota; weekly: Quota; usageCredits: Switch }
+)> | undefined;
+
+export function subscriptionInspector(inspect: (provider: Provider) => Profile, usage: UsageCheck) {
+  return (provider: Provider) => {
+    const profile = inspect(provider);
+    const state = usage?.(provider);
+    if (!state || state.provider !== provider) throw new CliFailure("subscription_unknown");
+    if (state.autoReload === "on") throw new CliFailure("billing");
+    if (state.autoReload !== "off") throw new CliFailure("subscription_unknown");
+    if (state.provider === "claude") {
+      const { model, effort } = fixedModels.claude;
+      if (state.model !== model || state.effort !== effort) throw new CliFailure("model_unavailable");
+      if (state.usageCredits === "on") throw new CliFailure("billing");
+      if (state.fiveHour === "exhausted" || state.weekly === "exhausted") throw new CliFailure("limit");
+      if (state.usageCredits !== "off" || state.fiveHour !== "available" || state.weekly !== "available") {
+        throw new CliFailure("subscription_unknown");
+      }
+    }
+    return profile;
+  };
+}
 
 export function installationBlock(state: Profile): BlockCode | null {
   const file = state.executable;

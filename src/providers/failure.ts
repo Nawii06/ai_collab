@@ -7,6 +7,8 @@ const messages = {
   limit: "사용 한도가 소진됐습니다.",
   expired: "인증이 만료됐습니다.",
   billing: "추가 과금 가능성이 있어 중단했습니다.",
+  model_unavailable: "승인된 모델과 추론 강도 조합을 확인하지 못했습니다.",
+  subscription_unknown: "구독 한도나 크레딧 차단 근거가 불충분합니다.",
   account_unknown: "구독 계정과 작업 공간을 확인할 수 없어 승인을 무효화했습니다.",
   account_changed: "계정, 구독 또는 작업 공간이 바뀌어 승인이 만료됐습니다. 다시 확인하세요.",
   tool: "허용하지 않은 도구 실행 사건을 감지했습니다.",

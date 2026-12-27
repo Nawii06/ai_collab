@@ -31,11 +31,14 @@ test("T02-B | 기존 모델·추론·고정 지침은 GPT 모의 본문과 인�
   assert.equal(seen.length, 8);
   for (const [i, command] of seen.entries()) {
     const original = plain.seen[i]!;
-    assert.deepEqual(original.args, cliArgs(original.provider, original.purpose));
+    const base = cliArgs(original.provider, original.purpose);
     if (command.provider !== "codex" || command.purpose !== "model") {
+      assert.deepEqual(original.args, base);
       assert.deepEqual(command, original);
       continue;
     }
+    assert.deepEqual(base.slice(-5), ["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-"]);
+    assert.deepEqual(original.args, [...base.slice(0, -5), "-"]);
     assert.deepEqual(command.args, [
       ...original.args.slice(0, -1), "--model", settings.model, "-c", 'model_reasoning_effort="high"', "-",
     ]);

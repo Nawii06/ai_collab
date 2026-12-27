@@ -2,7 +2,7 @@ import type { Mode, Provider } from "../core/contracts.ts";
 import { CliFailure } from "./failure.ts";
 import { parseAuth, type AuthState } from "./readiness.ts";
 import { CliStream } from "./stream.ts";
-import { claudeIsolation, codexIsolation } from "./isolation.ts";
+import { claudeIsolation, claudeModelOptions, codexIsolation, codexModelOptions } from "./isolation.ts";
 
 export type Command = Readonly<{
   provider: Provider;
@@ -27,9 +27,9 @@ export function cliArgs(provider: Provider, purpose: Command["purpose"]): readon
   }
   return provider === "codex"
     ? ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config",
-      "--ephemeral", ...codexIsolation(), "-"]
+      "--ephemeral", ...codexIsolation(), ...codexModelOptions(), "-"]
     : ["-p", "--output-format", "stream-json", "--verbose", ...claudeIsolation(),
-      "--disable-slash-commands", "--no-session-persistence", "--tools", ""];
+      "--disable-slash-commands", "--no-session-persistence", ...claudeModelOptions()];
 }
 
 export const limits = Object.freeze({ timeoutMs: 120_000, bytes: 4 * 1024 * 1024 });

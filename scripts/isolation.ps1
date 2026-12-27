@@ -1,5 +1,5 @@
 ﻿# Windows PowerShell 5.1 · 공식 CLI 전용 격리 시험, 구독 로그인 및 계정 대조
-param([ValidateSet('test','login-codex','login-claude','check-codex','check-claude','accounts')][string] $Action = 'test')
+param([ValidateSet('test','login-codex','login-claude','check-codex','check-claude','accounts','subscription')][string] $Action = 'test')
 $ErrorActionPreference = 'Stop'
 # 관리 정책을 읽거나 바꾸지 않는다. 정책이 있으면 로컬 격리 시험은 보류한다.
 foreach ($key in 'HKLM:\SOFTWARE\Policies\ClaudeCode', 'HKCU:\SOFTWARE\Policies\ClaudeCode') {

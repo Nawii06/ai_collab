@@ -28,6 +28,15 @@
 
 CLI 상태 조회로 실제 청구액을 확정할 수 없다. 화면에는 ‘구독 로그인 확인’과 ‘사용자가 추가 결제 설정 확인’을 구분한다. ‘추가 비용 0원 보장’ 문구는 사용하지 않는다.
 
+### 예산 A의 모델과 추가 사용 차단
+
+| 제공자 | 승인 대상 조합 | 모델 요청 없이 점검할 내용 |
+| --- | --- | --- |
+| Codex | GPT-6.3 Astra · Ultra | 전용 계정의 [공식 모델 목록과 한도](https://developers.openai.com/codex/app-server/)에서 모델·강도, 남은 한도와 보유 크레딧 없음을 확인한다. 자동 충전 꺼짐은 같은 계정의 사용량 화면에서 별도로 확인한다. |
+| Claude Code | Opus 5.6 · `medium` | [Pro 기본값](https://code.claude.com/docs/en/model-config)을 적용 대상으로 정했다. `auth status`는 구독 인증을 대조한다. 본인 계정에서 해당 조합의 선택 가능 여부, [세션·주간 한도](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan), 사용 크레딧과 자동 재충전 꺼짐을 따로 확인한다. |
+
+두 제공자 모두 하위 에이전트, 외부 도구, 자동 대체와 빠른 처리 모드를 허용하지 않는다. Claude [Fast 모드](https://code.claude.com/docs/en/fast-mode)는 포함 사용량이 남아도 크레딧을 쓸 수 있다. 어느 한쪽이라도 필수 근거가 빠지거나 조건이 바뀌면 두 쪽 모두 후속 요청과 결과 확정을 중단한다. 화면 확인은 해당 작업 범위에서만 유효하다. 앱은 개인 설정이나 이전 대화의 확인 내용을 실행 권한으로 재사용하지 않는다.
+
 ## 3. 적용 범위와 변경
 
 OpenAI의 별도 연동 방식인 Sign in with ChatGPT는 구독으로 Responses API를 이용하며 사용량 분할·순환·합산을 금지한다. 현재 구현은 설치된 CLI를 사용하며 같은 제한을 앱 운영 기준으로 채택한다. Claude의 구독 사용은 공식 로그인과 원본 실행 파일에 한정한다. 제3자 로그인 중계는 지원하지 않는다.

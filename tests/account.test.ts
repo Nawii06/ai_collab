@@ -4,6 +4,7 @@ import { bindAccounts } from "../src/providers/account.ts";
 import type { Inspect } from "../src/providers/cli.ts";
 import { checkedVersions } from "../src/providers/isolation.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
+import { subscriptionInspector, type UsageCheck } from "../src/providers/readiness.ts";
 import { runMockTrial } from "../src/providers/trial.ts";
 import { output, simulate } from "./fixtures/cli.ts";
 import { ready } from "./fixtures/readiness.ts";
@@ -60,6 +61,62 @@ function setup(inspect: Inspect = ready) {
     },
   };
 }
+
+const usage: UsageCheck = provider => provider === "codex" ? { provider, autoReload: "off" } : {
+  provider, model: "claude-opus-5-6", effort: "medium", autoReload: "off", usageCredits: "off",
+  fiveHour: "available", weekly: "available",
+};
+
+test("T02-B | 두 구독의 별도 확인이 빠지면 포괄적인 과금 차단 표시가 있어도 시작하지 않는다", async () => {
+  for (const provider of ["codex", "claude"] as const) {
+    for (const autoReload of ["on", "unknown", undefined] as const) {
+      const app = setup(subscriptionInspector(ready, p => {
+        const state = usage(p)!;
+        if (p !== provider) return state;
+        return autoReload ? { ...state, autoReload } : undefined;
+      }));
+      await assert.rejects(app.bind(), { code: autoReload === "on" ? "billing" : "subscription_unknown" });
+      assert.equal(app.identity.authChecks, 0);
+      app.check({}, 0);
+    }
+  }
+});
+
+test("T02-B | Claude 모델·강도·세션·주간 한도·사용 크레딧 각각을 확인하고 변경 시 양쪽을 중단한다", async () => {
+  for (const [patch, code] of [
+    [{ model: "other" }, "model_unavailable"], [{ effort: "high" }, "model_unavailable"],
+    [{ weekly: "exhausted" }, "limit"], [{ fiveHour: "exhausted" }, "limit"],
+    [{ weekly: "unknown" }, "subscription_unknown"], [{ fiveHour: "unknown" }, "subscription_unknown"],
+    [{ usageCredits: "on" }, "billing"], [{ usageCredits: "unknown" }, "subscription_unknown"],
+  ] as const) {
+    let changed = false;
+    const app = setup(subscriptionInspector(ready, provider => {
+      const state = usage(provider)!;
+      return changed && state.provider === "claude" ? { ...state, ...patch } : state;
+    }));
+    app.changeAfter(2, () => { changed = true; });
+    const accounts = await app.bind();
+    const report = await app.run(accounts);
+    assert.equal(report.status, "blocked");
+    assert.equal(report.code, code);
+    app.check(report, 2);
+    changed = false;
+    await assert.rejects(accounts.verify(), { code: "denied" });
+  }
+});
+
+test("T02-B | 구독 확인을 유지할 때만 모의 검산을 확정한다", async () => {
+  for (const last of [false, true]) {
+    let changed = false;
+    const app = setup(subscriptionInspector(ready, provider =>
+      changed && provider === "codex" ? { provider, autoReload: "on" } : usage(provider)));
+    if (last) app.changeAfter(4, () => { changed = true; });
+    const report = await app.run(await app.bind());
+    assert.equal(report.status, last ? "blocked" : "completed");
+    assert.equal("result" in report, !last);
+    app.check(report, 4);
+  }
+});
 
 test("T02-B | 두 CLI의 승인 버전이 모두 일치하기 전에는 계정 조회를 시작하지 않는다", async () => {
   const driver = { mode: "live" as const, run: async () => assert.fail("조회 금지") };

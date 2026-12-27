@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Provider } from "../src/core/contracts.ts";
 import { CliFailure, type FailureCode } from "../src/providers/failure.ts";
+import { fixedModels } from "../src/providers/isolation.ts";
 import { CliStream } from "../src/providers/stream.ts";
 
 const answer = "지급 대상 9명\n합계 18,000,000원";
@@ -119,7 +120,7 @@ test("T02-B | 토큰 수·추정 비용과 구독 한도 근접 알림은 추가
     status: "allowed_warning", utilization: 0.8, overageEnabled: false, isUsingOverage: false,
     overageStatus: "rejected", overageDisabledReason: "disabled",
   } };
-  const cost = { ...result, total_cost_usd: 0.123, modelUsage: { sample: { costUSD: 0.123 } },
+  const cost = { ...result, total_cost_usd: 0.123, modelUsage: { [fixedModels.claude.model]: { costUSD: 0.123 } },
     usage: { input_tokens: 15, output_tokens: 7 }, result: "overageEnabled, hook_prompt, credits_required" };
   assert.equal(parse("claude", jsonl(normal, warning, cost)), cost.result);
 });
@@ -163,4 +164,116 @@ test("T02-B | Codex의 훅과 하위 에이전트, Claude의 중첩 도구 사�
     { type: "system", subtype: "init", plugins: [{ name: "합성 플러그인" }] },
     { ...result, local_command: "mcp" },
   ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("tool"));
+});
+
+test("T02-B | 두 제공자의 하위 에이전트 생성과 백그라운드 작업은 결과 확정을 막는다", () => {
+  for (const event of [
+    { type: "subagent.started" },
+    { type: "collab_agent_spawn_end" },
+    { type: "item.started", item: { type: "spawn_agent" } },
+    { type: "item.updated", item: { type: "function_call" } },
+  ]) assert.throws(() => parse("codex", jsonl(message, event, turn)), fails("tool"));
+  for (const event of [
+    { type: "system", subtype: "init", agents: ["비공개"] },
+    { type: "system", subtype: "fork_started" }, { type: "system", subtype: "advisor.started" },
+    { type: "workflow-started" },
+    ...["task_started", "task_progress", "task_notification"].map(subtype => ({ type: "system", subtype })),
+    { type: "assistant", agent_id: "비공개" },
+    { type: "system", subtype: "status", tool_use_id: "비공개" },
+    { ...result, permission_denials: [{ tool_name: "비공개" }] },
+  ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("tool"));
+});
+
+test("T02-B | Claude 도구 사건이 빠져도 사용 보고에서 서버 도구 호출이 확인되면 차단한다", () => {
+  for (const event of [
+    { type: "assistant", message: { usage: { server_tool_use: { web_fetch_requests: 1 } } } },
+    { type: "stream_event", event: { usage: { server_tool_use: { web_search_requests: 1 } } } },
+    { ...result, modelUsage: { [fixedModels.claude.model]: { webSearchRequests: 1 } } },
+    { ...result, usage: { server_tool_use: { web_search_requests: "0" } } },
+  ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("tool"));
+});
+
+test("T02-B | 사용 보고의 크레딧과 추가 차감 가능 신호를 정상 응답으로 덮지 않는다", () => {
+  for (const credits of [
+    { has_credits: true }, { hasCredits: true }, { unlimited: true },
+    { has_credits: false, unlimited: false, balance: "0.01" },
+    { has_credits: false, unlimited: false, balance: null },
+    { has_credits: false, unlimited: false, balance: [0] },
+    { has_credits: false, hasCredits: true, unlimited: false, balance: "0" },
+  ]) {
+    const event = { type: "token_count", rate_limits: { credits } };
+    assert.throws(() => parse("codex", jsonl(message, event, turn)), fails("billing"));
+  }
+  for (const risk of [{ overage_enabled: true }, { is_using_overage: true }, { overage_status: "allowed" }]) {
+    const event = { type: "rate_limit_event", rate_limit_info: { status: "allowed", ...risk } };
+    assert.throws(() => parse("claude", jsonl(event, result)), fails("billing"));
+  }
+});
+
+test("T02-B | 실행 도중 한도가 소진되면 정상 종료 사건이 와도 중단한다", () => {
+  for (const rateLimits of [
+    { primary: { usedPercent: 100 } }, { secondary: { used_percent: 100 } }, { rate_limit_reached_type: "weekly" },
+  ]) assert.throws(() => parse("codex", jsonl(message, { type: "token_count", rateLimits }, turn)), fails("limit"));
+  const alert = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", utilization: 1 } };
+  assert.throws(() => parse("claude", jsonl(alert, result)), fails("limit"));
+  assert.throws(() => parse("claude", jsonl({ ...result, usage_report: { rate_limits: { extra_usage: true } } })),
+    fails("billing"));
+});
+
+test("T02-B | 본문의 도구·과금 관련 표현이나 0건 보고는 실행 신호가 아니다", () => {
+  const text = "subagent.started, task_started, credits_used, spawn_agent, tool_use_id";
+  const usage = { type: "token_count", rate_limits: { credits: { has_credits: false, unlimited: false, balance: "0.00" } } };
+  assert.equal(parse("codex", jsonl(usage, { ...message, item: { ...message.item, text } }, turn)), text);
+  const normal = { type: "system", subtype: "init", agents: [], tools: [] };
+  const final = { ...result, result: text, permission_denials: [], parent_tool_use_id: null,
+    usage: { server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 } },
+    modelUsage: { [fixedModels.claude.model]: { webSearchRequests: 0, costUSD: 0.10 } } };
+  assert.equal(parse("claude", jsonl(normal, final)), text);
+  assert.throws(() => parse("claude", jsonl({ ...final, is_error: true })), fails("provider_error"));
+});
+
+test("T02-B | 명시한 모델·추론 강도가 다르면 초기화·중간·최종 어느 단계에서도 채택하지 않는다", () => {
+  const other = "비공개";
+  for (const event of [
+    { type: "turn.started", model: other },
+    { type: "item.updated", item: { type: "agent_message", reasoning_effort: "medium" } },
+    { type: "turn.started", reasoning: { effort: "max" } },
+  ]) assert.throws(() => parse("codex", jsonl(event, message, turn)), fails("model_unavailable"));
+  for (const event of [
+    { type: "system", subtype: "init", model: other },
+    { type: "assistant", message: { model: other } },
+    { type: "stream_event", event: { type: "message_start", message: { model: other } } },
+    { type: "system", subtype: "init", effort: "high" },
+    { ...result, modelUsage: { [fixedModels.claude.model]: {}, [other]: {} } },
+    { ...result, output_config: { effort: "high" } },
+  ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("model_unavailable"));
+});
+
+test("T02-B | 명시적 모델 대체·빠른 처리·추가 턴은 정상 응답이 있어도 차단한다", () => {
+  for (const provider of ["codex", "claude"] as const) {
+    for (const event of [
+      { type: "model.fallback" }, { type: "system", subtype: "model_fallback" },
+      { type: "system", fallback_model: "비공개" }, { type: "model_rerouted" },
+    ]) assert.throws(() => parse(provider, jsonl(event, ...rows[provider])), fails("model_unavailable"));
+    for (const event of [
+      { type: "system", fast_mode_state: "on" }, { type: "system", fast_mode: true },
+      { type: "system", service_tier: "priority" }, { type: "usage", usage: { speed: "fast" } },
+      { type: "ultrafast_mode_enabled" },
+    ]) assert.throws(() => parse(provider, jsonl(event, ...rows[provider])), fails("billing"));
+  }
+  const start = { type: "turn.started" };
+  assert.throws(() => parse("codex", jsonl(start, start, message, turn)), fails("denied"));
+  assert.throws(() => parse("claude", jsonl({ ...result, num_turns: 2 })), fails("denied"));
+});
+
+test("T02-B | 지정 모델과 강도·일반 속도만 명시되거나 메타데이터가 없으면 본문을 그대로 보존한다", () => {
+  const text = 'model.fallback, "model":"other", fast_mode_state, num_turns: 3';
+  const codex = { type: "turn.started", model: fixedModels.codex.model,
+    reasoning_effort: fixedModels.codex.effort, fallback_used: false, service_tier: "default" };
+  const final = { ...message, item: { ...message.item, text } };
+  assert.equal(parse("codex", jsonl(codex, final, turn)), text);
+  assert.equal(parse("codex", jsonl(final, turn)), text);
+  const claude = { type: "system", subtype: "init", ...fixedModels.claude, fast_mode_state: "off" };
+  assert.equal(parse("claude", jsonl(claude, { ...result, result: text, num_turns: 1, usage: { speed: "standard" } })), text);
+  assert.equal(parse("claude", jsonl({ ...result, result: text })), text);
 });

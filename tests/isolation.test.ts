@@ -84,13 +84,21 @@ test("T02-B | 계정 조회는 초기화·조회만 허용하고 모델 전용 �
   const model = cliArgs("codex", "model");
   assert.deepEqual(auth.slice(0, 2), ["login", "status"]);
   assert.deepEqual(auth.slice(2), query.args.slice(2));
-  for (const args of [query.args, auth, model]) {
-    for (const feature of ["hooks", "apps", "plugins", "multi_agent", "shell_tool", "computer_use"]) {
-      assert.ok(args.some((arg, i) => arg === "--disable" && args[i + 1] === feature));
+  for (const args of [query.args, auth, model, subscriptionLogin("codex")]) {
+    for (const feature of [
+      "hooks", "apps", "plugins", "remote_plugin", "shell_tool", "shell_snapshot", "unified_exec",
+      "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "in_app_browser", "memories",
+      "skill_mcp_dependency_install", "fast_mode", "ultrafast_mode", "multi_agent_v2_dynamic_tools",
+      "request_permissions_tool",
+    ]) {
+      assert.equal(args.filter((arg, i) => arg === "--disable" && args[i + 1] === feature).length, 1, feature);
     }
     for (const setting of ['web_search="disabled"', "project_doc_max_bytes=0", "mcp_servers={}",
-      "skills.bundled.enabled=false", "skills.include_instructions=false"]) {
-      assert.ok(args.some((arg, i) => arg === "-c" && args[i + 1] === setting));
+      "skills.bundled.enabled=false", "skills.include_instructions=false", "agents.enabled=false",
+      "analytics.enabled=false", "check_for_update_on_startup=false"]) {
+      const key = setting.slice(0, setting.indexOf("=") + 1);
+      assert.deepEqual(args.filter(arg => arg.startsWith(key)), [setting]);
+      assert.equal(args[args.indexOf(setting) - 1], "-c");
     }
     assert.ok(!args.includes("--enable") && !args.includes("--ignore-rules"));
   }
@@ -98,8 +106,31 @@ test("T02-B | 계정 조회는 초기화·조회만 허용하고 모델 전용 �
   const safe = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
   assert.deepEqual(accountQuery("claude"), { args: [...safe, "auth", "status", "--json"], input: "" });
   assert.deepEqual(cliArgs("claude", "auth"), accountQuery("claude").args);
+  for (const provider of ["codex", "claude"] as const) {
+    for (const args of [accountQuery(provider).args, cliArgs(provider, "auth"), subscriptionLogin(provider)]) {
+      assert.ok(!args.some(arg => ["--model", "--effort", "-p", "--print", "--max-turns"].includes(arg)
+        || arg.startsWith("model_reasoning_effort=")));
+    }
+  }
+});
+
+test("T02-B | Codex 모델·추론 강도와 하위 에이전트 차단을 각각 한 번만 지정한다", () => {
+  const args = cliArgs("codex", "model");
+  assert.deepEqual(args, [
+    "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ephemeral",
+    ...cliArgs("codex", "auth").slice(2), "--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-",
+  ]);
+  assert.equal(args.filter(arg => arg === "--model").length, 1);
+  assert.deepEqual(args.filter(arg => arg.startsWith("agents.enabled=")), ["agents.enabled=false"]);
+  assert.deepEqual(args.filter(arg => arg.startsWith("model_reasoning_effort=")), ['model_reasoning_effort="ultra"']);
+});
+
+test("T02-B | Claude는 Opus 5.6과 중간 추론으로 한 턴만 허용하고 내장 도구·MCP·하위 에이전트를 거부한다", () => {
+  const safe = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
   assert.deepEqual(cliArgs("claude", "model"), ["-p", "--output-format", "stream-json", "--verbose", ...safe,
-    "--disable-slash-commands", "--no-session-persistence", "--tools", ""]);
+    "--disable-slash-commands", "--no-session-persistence", "--model", "claude-opus-5-6", "--effort", "medium",
+    "--max-turns", "1", "--permission-mode", "dontAsk", "--permission-prompts", "none",
+    "--disallowedTools", "*", "--tools", ""]);
 });
 
 test("T02-B | Codex 계정 응답의 누락·중복·순서 위반·오류를 차단한다", async () => {

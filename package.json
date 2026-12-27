@@ -16,6 +16,7 @@
     "test:recovery": "npm run build && node tests/restart.mjs",
     "test:isolation": "npm run build && powershell.exe -NoProfile -NonInteractive -File scripts/isolation.ps1",
     "check:accounts": "npm run build && powershell.exe -NoProfile -NonInteractive -File scripts/isolation.ps1 accounts",
+    "check:subscription": "npm run build && powershell.exe -NoProfile -NonInteractive -File scripts/isolation.ps1 subscription",
     "check:profile": "python -I -S -B scripts/codex_preferences.py | node --permission --allow-fs-read=. scripts/profile-preview.mjs",
     "test:profile": "python -I -S -B tests/codex_preferences_test.py",
     "demo": "npm run build && node dist/demo.js",

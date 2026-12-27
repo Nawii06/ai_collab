@@ -13,6 +13,8 @@ export async function checkLive(
         "구독 로그인, 한도, 추가 과금 차단 상태는 확인하지 않았습니다.",
         "npm run test:isolation은 서명된 CLI와 빈 시험 프로필로만 격리를 검사합니다.",
         "npm run check:profile은 개인 Codex의 모델·추론 강도와 허용된 지침을 모의로만 적용합니다.",
+        "npm run check:subscription은 별도 동의 후 두 전용 계정과 Codex 모델 목록·한도·크레딧을 조회합니다.",
+        "두 자동 충전 설정과 Claude 모델·세션·주간 한도·사용 크레딧은 공식 화면에서 직접 확인하세요.",
         "실사용 설정이 검증된 경우에도 계정 조회와 모델 요청은 각각 동의를 받습니다.",
         "별도 승인을 받은 실제 시험의 범위",
         disclosure,

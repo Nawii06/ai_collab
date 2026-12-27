@@ -7,7 +7,9 @@ import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { accountQuery } from "../src/providers/account.ts";
 import { cliArgs, execute, type Command } from "../src/providers/process.ts";
-import { isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, type WindowsTrust } from "../src/providers/windows.ts";
+import {
+  isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver, type WindowsTrust,
+} from "../src/providers/windows.ts";
 
 const trust: WindowsTrust = {
   executables: { codex: "C:\\도구 폴더\\codex.exe", claude: "C:\\도구 폴더\\claude.exe" },
@@ -199,7 +201,7 @@ test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인
   assert.deepEqual(state.removed, [cwd]);
 });
 
-test("T02-B | 지정한 Windows 변수와 Claude의 네 가지 격리 설정만 전달한다", () => {
+test("T02-B | 지정한 Windows 변수와 Claude의 도구·위임·Fast·재시도 차단 설정만 전달한다", () => {
   const { systemRoot, profiles: { codex: userProfile } } = trust;
   const common = { SystemRoot: systemRoot, USERPROFILE: userProfile, HOME: userProfile, PATH: "C:\\Windows\\System32", TEMP: cwd, TMP: cwd };
   assert.deepEqual(isolatedEnv("codex", systemRoot, userProfile, cwd), {
@@ -208,6 +210,14 @@ test("T02-B | 지정한 Windows 변수와 Claude의 네 가지 격리 설정만 
   assert.deepEqual(isolatedEnv("claude", systemRoot, userProfile, cwd), {
     ...common, CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
     CLAUDE_CODE_SAFE_MODE: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+    CLAUDE_CODE_FORK_SUBAGENT: "0", CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: "1",
+    CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1", CLAUDE_CODE_DISABLE_CRON: "1",
+    CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+    CLAUDE_CODE_DISABLE_WORKFLOWS: "1", CLAUDE_CODE_DISABLE_FAST_MODE: "1",
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
+    CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+    CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1", CLAUDE_CODE_MAX_RETRIES: "0",
     DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1",
   });
   assert.throws(() => isolatedEnv("codex", systemRoot + ";C:\\다른 폴더", userProfile, cwd));
@@ -309,10 +319,11 @@ test("T02-B | 링크와 실행 파일 교체를 거부하고 주인이 달라진
 
 test("T02-B | 계정 조회 전용 실행기는 모델 요청, 임의 인수와 입력을 받지 않는다", async t => {
   const { state } = sandbox(t);
-  const driver = windowsAccountDriver(trust);
   const auth = account("codex");
-  for (const request of [command, { ...auth, args: accountQuery("codex").args }, { ...auth, input: "임의 지시" }]) {
-    await assert.rejects(driver.run(request, new AbortController().signal, () => {}), { code: "denied" });
+  for (const driver of [windowsAccountDriver(trust), windowsSubscriptionDriver(trust)]) {
+    for (const request of [command, { ...auth, args: accountQuery("codex").args }, { ...auth, input: "임의 지시" }]) {
+      await assert.rejects(driver.run(request, new AbortController().signal, () => {}), { code: "denied" });
+    }
   }
   assert.equal(state.calls.length, 0);
   assert.deepEqual(state.created, []);
@@ -388,3 +399,66 @@ test("T02-B | 계정 결과 없이 정상 종료 코드만 온 경우 성공으�
     { code: "incomplete" });
   assert.deepEqual(state.removed, [cwd]);
 });
+
+for (const [scenario, failure] of [
+  ["정상", ""], ["잘못된 계정", "account_unknown"], ["중간 취소", "cancelled"],
+  ["대체 모델", "model_unavailable"], ["추가 크레딧", "billing"], ["한도 소진", "limit"],
+  ["잔액 불명", "subscription_unknown"], ["늦은 변경", "account_changed"],
+] as const) {
+  test("T02-B | Windows 구독 조회 대역의 요청 순서와 후속 전송 차단 · " + scenario, async t => {
+    const { state, child } = sandbox(t);
+    const controller = new AbortController();
+    const identity = {
+      account: { type: "chatgpt", planType: "pro" }, requiresOpenaiAuth: true, userId: "synthetic",
+      workspaceRouting: { backendOrigin: "https://chatgpt.com", chatgptAccountId: "test" },
+    };
+    const model = {
+      id: "gpt-6.3-astra", model: "gpt-6.3-astra", hidden: scenario === "대체 모델",
+      supportedReasoningEfforts: [{ reasoningEffort: "ultra" }],
+    };
+    const limits = {
+      limitId: "codex", primary: { usedPercent: scenario === "한도 소진" ? 100 : 5, windowDurationMins: 10080 },
+      secondary: null, rateLimitReachedType: null, credits: {
+        hasCredits: scenario === "추가 크레딧", unlimited: false, balance: scenario === "잔액 불명" ? null : "0",
+      },
+    };
+    const response = (id: number, result: unknown) => JSON.stringify({ id, result }) + "\n";
+    const init = response(1, {});
+    const user = response(2, scenario === "잘못된 계정" ? {} : identity);
+    const writes: string[] = [];
+    const inspect = () => writes.push(child.stdin.read()?.toString() ?? "");
+    state.start = () => {
+      inspect();
+      child.stdout.write(init);
+      inspect();
+      child.stdout.write(user);
+      inspect();
+      if (scenario === "잘못된 계정") return;
+      if (scenario === "중간 취소") return controller.abort();
+      child.stdout.write(response(3, { data: [model], nextCursor: null }));
+      inspect();
+      child.stdout.write(response(4, { rateLimits: limits, rateLimitsByLimitId: { codex: limits } }));
+      if (scenario === "늦은 변경") child.stdout.write('{"method":"account/updated","params":{}}\n');
+      child.emit("close", 0);
+    };
+    const received: string[] = [];
+    const run = windowsSubscriptionDriver(trust).run(account("codex"), controller.signal,
+      (_channel, data) => received.push(Buffer.from(data).toString()));
+    if (failure) await assert.rejects(run, { code: failure });
+    else assert.equal(await run, 0);
+    const query = accountQuery("codex");
+    const split = query.input.indexOf("\n") + 1;
+    const expected = [query.input.slice(0, split), query.input.slice(split)];
+    if (scenario !== "잘못된 계정") {
+      expected.push('{"id":3,"method":"model/list","params":{"includeHidden":true,"limit":100}}\n');
+      if (scenario !== "중간 취소") expected.push('{"id":4,"method":"account/rateLimits/read"}\n');
+    } else expected.push("");
+    assert.deepEqual(writes, expected);
+    assert.deepEqual(received, failure ? [] : [init + user]);
+    assert.deepEqual(state.calls[0]?.args, [
+      ...query.args, "-c", 'model="gpt-6.3-astra"', "-c", 'model_reasoning_effort="ultra"',
+    ]);
+    assert.equal(child.stdin.read(), null);
+    assert.deepEqual(state.removed, [cwd]);
+  });
+}

@@ -4,6 +4,12 @@
 
 ## 미출시 앱
 
+### 2026-12-28 · 구독 점검과 하위 에이전트 차단
+
+- [고정 실행 조건](src/providers/isolation.ts)에 GPT-6.3 Astra·Ultra와 `agents.enabled=false`를 지정했다. Claude는 Pro 기본 조합인 Opus 5.6·medium을 고정하고 하위 에이전트, 분기, 보조 모델, 도구, Fast, 자동 대체와 추가 턴을 제한했다.
+- `npm run check:subscription`으로 두 전용 계정의 인증과 일치 여부, Codex 모델·강도·한도·크레딧을 확인한다. [작업별 직접 확인](ACCOUNT_POLICY.md)이 빠지면 실제 시험을 보류한다. [BUG-011](ISSUES.md)의 위임·추가 사용 신호를 차단하고 Windows 격리와 모의 회귀 시험을 추가했다.
+- 사용을 중지하려면 모의 앱이나 `npm run demo`를 사용한다. 코드 변경을 되돌릴 경우 별도 작업 폴더에서 기준 커밋 `17b7dd1`을 모의 전용으로 사용한다. 개발 설정, 전용 로그인과 앱 DB를 복원할 필요가 없다.
+
 ### 2026-12-28 · 기존 Codex 설정의 선택적 모의 적용
 
 - [전용 프로필 격리 방안](docs/profile-isolation.md)에 개발·로그인·진단·모델 실행의 경계와 차단 시 확인 절차를 기록했다.

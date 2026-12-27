@@ -36,7 +36,13 @@
 
 **실제 실행의 경계**
 
-이 검사는 명령을 구성하고 모의 응답으로 계산을 검증한다. 모델 성능과 해당 구독에서 선택 가능한 모델·추론 강도는 확인하지 않는다. 현재 실제 실행기는 임의 모델 인수를 거부한다. 실사용에 반영하려면 설치 버전의 지원 여부, 해당 조합의 구독 한도와 추가 차감 차단을 먼저 확인해야 한다. 적용할 모델·추론 강도·지침·전송 범위를 보여 주고 별도 승인을 받는다. 조건이 바뀌면 다시 확인하며 임의 대체 모델로 전환하지 않는다.
+개인 설정 미리보기는 모의 응답만 검증한다. 실제 시험에 사용할 조합은 [고정 인수](../src/providers/isolation.ts)에 정의하며 개인 설정·지침을 자동으로 가져오지 않는다. 모델을 바꾸려면 지원 여부와 과금 조건을 다시 점검하고 고정 인수와 시험을 함께 갱신한다.
+
+## 하위 에이전트와 추가 사용 차단
+
+- **Codex**는 GPT-6.3 Astra와 Ultra를 유지한다. [하위 에이전트 설정](https://learn.chatgpt.com/docs/agent-configuration/subagents)인 `agents.enabled=false`와 `multi_agent`, `multi_agent_v2`, 동적 도구 차단을 함께 지정한다. Fast·Ultrafast, 브라우저, 셸, 훅, 앱과 플러그인도 끈다. Windows 시험은 새로 만든 빈 프로필에서만 [공식 설정 조회](https://developers.openai.com/codex/app-server/)로 모델·강도·에이전트와 차단 기능 18개의 적용값을 검사한다.
+- **Claude Code**는 [Pro 기본 모델](https://code.claude.com/docs/en/model-config)인 `claude-opus-5-6`과 `medium`을 선택 대상으로 고정한다. [비대화형 실행 환경](https://code.claude.com/docs/en/env-vars)에서 `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`, `CLAUDE_CODE_FORK_SUBAGENT=0`을 지정한다. 보조 모델, 진행 요약, 예약·백그라운드 작업, 워크플로, 번들 스킬, 자동 지침, Fast, 모델 대체와 자동 재시도도 제한한다. [실행 옵션](https://code.claude.com/docs/en/cli-reference)으로 `--tools ""`, `--disallowedTools "*"`, `--max-turns 1`과 추가 권한 요청 차단을 적용한다. 빈 프로필의 상태 조회는 인수 인식만 확인한다. 모델 실행 중의 효과는 별도 승인 후 검증한다.
+- **공통**으로 위임·도구 사용, 고정 모델이나 강도 변경, Fast·추가 사용, 한도 소진 또는 추가 턴을 나타내는 [응답 신호](../src/providers/stream.ts)를 감지하면 결과와 후속 전달을 보류한다. 본문에 나온 용어와 사용액 추정치는 결제 신호로 처리하지 않는다. 신호가 없다고 미청구가 입증되지는 않는다.
 
 ## 확인 순서
 
@@ -48,6 +54,9 @@
 | 준비 안내 | `npm run check:live` | 실행 조건만 표시한다. CLI와 계정을 조회하지 않는다. |
 | 빈 프로필 검사 | `npm run test:isolation` | 서명된 CLI의 버전·옵션, 비로그인 판정, 상위 지침 차단과 임시 폴더 회수를 확인한다. |
 | 전용 계정 대조 | `npm run check:accounts` | 각 구독 인증을 확인하고 같은 제공자의 계정·작업 공간·플랜을 연속 두 번 대조한다. 공식 서비스와 통신할 수 있다. |
+| 구독 지원 점검 | `npm run check:subscription` | 전용 계정 대조에 Codex 모델 목록과 사용량 조회를 추가한다. 계정 조회에 동의한 경우에만 실행한다. 모델 요청은 없다. |
+
+구독 지원 점검 후 [두 공식 사용량 화면](../ISSUES.md)에서 CLI와 같은 본인 계정의 조건을 확인한다. 두 서비스 모두 자동 충전이 꺼져 있어야 한다. Claude는 사용 크레딧이 꺼져 있고 세션·주간 한도가 남아 있어야 한다. 별도 항목이 보이지 않아도 꺼짐으로 추정하지 않는다. 확인하려고 결제 기능을 켜지 않는다. Claude Code의 [모델 선택기와 사용량 표시](https://code.claude.com/docs/en/commands)는 같은 전용 계정에서 확인한다. 다른 앱에서 보이는 모델만으로 CLI의 개별 계정 자격을 확정하지 않는다.
 
 전용 로그인이 필요하면 동의 후 `npm run build`를 실행한다. 아래에서 필요한 제공자의 명령을 하나씩 실행하고 공식 브라우저에서 직접 구독 계정으로 로그인한다. 기존 구독 로그인이 확인되면 유지한다. 로그인 창을 닫고 인증 코드나 링크를 공유하지 않는다.
 
@@ -59,9 +68,9 @@ powershell.exe -NoProfile -File scripts/isolation.ps1 login-claude
 ## 실행 중 검사와 한계
 
 - [실행기](../src/providers/windows.ts)는 제공자별 `HOME`과 `USERPROFILE`을 지정하고 자식 환경을 재구성한다. 부모의 API 키·토큰·서버 설정을 전달하지 않는다. 두 프로필과 작업 폴더의 중첩, 상위 저장소·자동 지침, 알려진 관리 설정과 프로필의 자동 설정을 검사한다. Codex의 작업 폴더에는 빈 Git 구조만 준비한다.
-- [고정 인수](../src/providers/isolation.ts)로 Codex의 훅·플러그인·셸 등 자동 기능을 제한한다. 계정 조회는 `app-server --stdio`의 초기화 후 `account/read`만 요청한다. 모델 실행용 `--ignore-user-config`를 계정 조회에 쓸 수 없어 전용 홈에 `config.toml`, `AGENTS.md`, `skills` 등이 있으면 조회도 차단한다. Claude는 안전 모드, 엄격한 MCP 설정과 빈 설정 출처를 지정한다.
+- Codex의 `account/read` 검증 후 구독 점검에 한해 `model/list`와 `account/rateLimits/read`를 순서대로 요청한다. [목록과 사용량 검증](../src/providers/subscription.ts)에서 조합 누락, 미완료 목록, Codex 한도 정보 간 충돌, 한도 소진, 크레딧 보유 또는 불명을 거부한다. 대화나 턴은 생성하지 않는다. 모델 실행용 `--ignore-user-config`를 계정 조회에 쓸 수 없어 전용 홈에 `config.toml`, `AGENTS.md`, `skills` 등이 있으면 조회도 차단한다. Claude는 안전 모드, 엄격한 MCP 설정과 빈 설정 출처를 지정한다.
 - [계정 대조](../src/providers/account.ts)는 Codex의 사용자·작업 공간과 Claude의 사용자·조직, 각 구독 플랜을 포함한 비교값을 실행별 임시 키로 만든다. 앱은 계정 원문과 비교값을 저장하지 않는다. 두 번 일치해도 이전 실행과 같은 계정인지는 확인할 수 없으며, 조회 사이의 일시적인 교체는 감지하지 못할 수 있다.
-- [별도 모델 시험](../src/providers/trial.ts)은 기본 차단 상태다. 승인된 경우에도 첫 병렬 요청 전, 검토 전, 수정 전과 최종 확정 시 두 계정을 재검사한다. 필수 정보가 없거나 조건이 바뀌면 승인을 폐기한다. 이미 보낸 요청은 회수할 수 없다.
+- [별도 모델 시험](../src/providers/trial.ts)은 기본 차단 상태다. 승인된 호스트가 작업별 설치 정보와 [화면 확인 결과](../src/providers/readiness.ts)를 제공해야 한다. 현재 기본 진입점은 이 확인을 제공하지 않는다. 승인된 경우에도 첫 병렬 요청 전, 검토 전, 수정 전과 최종 확정 시 두 계정과 구독 조건을 재검사한다. 필수 정보가 없거나 조건이 바뀌면 승인을 폐기한다. 이미 보낸 요청은 회수할 수 없다.
 
 이 방식은 운영체제의 모든 파일 접근과 네트워크를 차단하지 않는다. 계정 대조만으로 남은 구독량이나 추가 결제 차단을 입증할 수 없다. [사용량과 결제 설정](../ISSUES.md)을 확인하고 불확실하면 모의 실행을 유지한다.
 

@@ -214,6 +214,7 @@ test("T02-B | 자동 시험에서는 합성 설치 설정이 있어도 대화형
   const spawn = t.mock.method(childProcess, "spawn", () => assert.fail("실행 금지"));
   const setup = {
     inspect,
+    usage: () => assert.fail("사용량 조회 금지"),
     trust: {
       executables: { codex: ready("codex").executable!, claude: ready("claude").executable! },
       workRoot: "C:\\Synthetic", systemRoot: "C:\\Windows",

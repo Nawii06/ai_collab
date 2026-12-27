@@ -1,4 +1,5 @@
 import { CliFailure } from "./failure.ts";
+import { codexModelOptions } from "./isolation.ts";
 import { MockProcess, type Script } from "./mock-process.ts";
 import type { Command } from "./process.ts";
 
@@ -38,10 +39,12 @@ export function preferencePreview(text: string, respond: (command: Command) => S
   if (effort) options.push("-c", 'model_reasoning_effort="' + effort + '"');
   const driver = new MockProcess(command => {
     if (command.provider !== "codex" || command.purpose !== "model") return respond(command);
-    if (command.args.at(-1) !== "-") throw new CliFailure("denied");
+    const expected = [...codexModelOptions(), "-"];
+    const tail = command.args.slice(-expected.length);
+    if (expected.some((value, i) => tail[i] !== value)) throw new CliFailure("denied");
     return respond({
       ...command,
-      args: [...command.args.slice(0, -1), ...options, "-"],
+      args: [...command.args.slice(0, -expected.length), ...options, "-"],
       input: [...instructions, command.input].join("\n"),
     });
   });

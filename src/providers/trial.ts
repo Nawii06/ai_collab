@@ -7,8 +7,10 @@ import { CliFailure, type FailureCode } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { ProcessDriver } from "./process.ts";
 import type { BlockCode } from "./readiness.ts";
-import { windowsAccountDriver, windowsDriver, type WindowsTrust } from "./windows.ts";
+import { windowsSubscriptionDriver, windowsDriver, type WindowsTrust } from "./windows.ts";
 import { bindAccounts } from "./account.ts";
+import { fixedModels } from "./isolation.ts";
+import { subscriptionInspector, type UsageCheck } from "./readiness.ts";
 
 const sample = { applicants: 10, cancelled: 1, unitPrice: 2_000_000 };
 const expected = verifyBudget(sample);
@@ -17,6 +19,8 @@ const format = '지급 대상 인원과 금액을 {"eligible":정수,"amount":�
 
 export const disclosure = [
   "두 CLI의 구독 로그인 상태를 확인합니다. 양쪽에 전달할 자료는 " + input + "입니다.",
+  "고정 모델은 " + fixedModels.codex.model + " / " + fixedModels.codex.effort + " 및 " +
+    fixedModels.claude.model + " / " + fixedModels.claude.effort + "입니다. 하위 에이전트·도구·Fast 모드는 허용하지 않습니다.",
   "Codex 초안과 Claude 검산을 동시에 요청합니다. 초안의 인원·금액만 Claude에 보내고 검토한 인원·금액만 Codex에 보냅니다.",
   "모델 요청은 최대 4건입니다. 구독량이 소모되며 추가 결제·크레딧 차감 가능성이 있으면 중단하세요.",
   "실행 전후 두 공식 사용량 화면에서 구독 잔여량·보유 크레딧·자동 충전·추가 결제 내역을 확인하세요.",
@@ -124,7 +128,8 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
   } catch (error) {
     const cause = error instanceof Blocked || error instanceof CliFailure ? error : new CliFailure("denied");
     const status = cause.code === "cancelled" ? "cancelled"
-      : cause instanceof Blocked || ["denied", "account_changed", "account_unknown"].includes(cause.code) ? "blocked" : "failed";
+      : cause instanceof Blocked || ["denied", "account_changed", "account_unknown", "billing", "limit",
+        "model_unavailable", "subscription_unknown"].includes(cause.code) ? "blocked" : "failed";
     const prefix = cause instanceof Blocked ? (cause.provider === "codex" ? "Codex " : "Claude Code ") : "";
     return { mode, modelCalls, events, status, code: cause.code, message: prefix + cause.message };
   } finally {
@@ -138,7 +143,7 @@ export function runMockTrial(driver: MockProcess, inspect: Inspect, signal = new
 }
 
 // 신뢰 경로와 점검 근거는 승인된 호스트에서만 주입한다. 명령행이나 환경 변수로 받지 않는다.
-export type VerifiedSetup = Readonly<{ trust: WindowsTrust; inspect: Inspect }>;
+export type VerifiedSetup = Readonly<{ trust: WindowsTrust; inspect: Inspect; usage: UsageCheck }>;
 
 export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetup): Promise<Report> {
   const denied = (message: string): Report => ({
@@ -156,19 +161,20 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
   let accounts: Accounts | undefined;
   try {
     const { trust } = setup;
-    const inspect: Inspect = provider => {
+    const inspect: Inspect = subscriptionInspector(provider => {
       const profile = setup.inspect(provider);
       if (profile.executable !== trust.executables[provider]) throw new CliFailure("denied");
       return profile;
-    };
-    const identity = windowsAccountDriver(trust);
+    }, setup.usage);
+    const identity = windowsSubscriptionDriver(trust);
     const driver = windowsDriver(trust);
     const permission = await terminal.question(
-      "현재 두 구독의 계정·작업 공간을 비교합니다. 공식 도구의 상태 조회 중 서비스와 통신할 수 있습니다. " +
+      "두 구독의 계정·작업 공간과 Codex 모델 목록·한도·크레딧을 조회합니다. 공식 서비스와 통신할 수 있습니다. " +
       "모델 호출 없이 조회하려면 '계정 확인'을 입력하세요. ", { signal: controller.signal });
     if (permission !== "계정 확인") return denied("계정 상태 조회 동의가 없어 중단했습니다.");
     accounts = await bindAccounts(identity, inspect, controller.signal);
     const reply = await terminal.question(disclosure +
+      "\n양쪽 자동 충전 꺼짐, Claude 모델 선택 가능·세션 및 주간 한도 남음·사용 크레딧 꺼짐이 모두 확인돼야 합니다." +
       "\n본인 구독·추가 과금 차단을 확인하고 이 시험 한 번에 동의하면 '예산 A 승인'을 입력하세요. ",
       { signal: controller.signal });
     if (reply !== "예산 A 승인") return denied("시험 승인이 없어 중단했습니다.");

@@ -1,14 +1,61 @@
 // scripts/isolation.ps1에서 두 게시자를 확인한 후 실행하는 비로그인 통합 시험.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, parse } from "node:path";
-import { checkedVersions } from "../dist/providers/isolation.js";
+import { isDeepStrictEqual } from "node:util";
+import { accountQuery } from "../dist/providers/account.js";
+import { checkedVersions, claudeModelOptions, codexSubscriptionOptions } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
 import { isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
 import { parseAuth } from "../dist/providers/readiness.js";
 
 function check(ok) {
   if (!ok) throw Error("시험 조건 불일치");
+}
+
+// 새로 만든 빈 홈에서만 유효 설정을 조회한다. 실제 계정의 설정이나 인증 자료는 조회하지 않는다.
+async function verifyCodexSettings(exe, cwd, env) {
+  const query = accountQuery("codex");
+  const [init, ready] = query.input.split("\n");
+  check(JSON.parse(init).method === "initialize" && JSON.parse(ready).method === "initialized");
+  const args = [...query.args, ...codexSubscriptionOptions()];
+  const child = spawn(exe, args, { cwd, env, shell: false, windowsHide: true, timeout: 12000 });
+  const closed = once(child, "close");
+  let failed = false;
+  child.stderr.on("data", () => { failed = true; });
+  child.stdin.on("error", () => { failed = true; });
+  const lines = createInterface({ input: child.stdout });
+  let step = 1;
+  try {
+    child.stdin.write(init + "\n");
+    for await (const line of lines) {
+      const row = JSON.parse(line);
+      if (row.method === "remoteControl/status/changed" && row.params?.status === "disabled") continue;
+      check(row.id === step && row.result && !row.error);
+      if (step === 1) {
+        child.stdin.write(ready + '\n{"method":"config/read","id":2,"params":{"includeLayers":false}}\n');
+      } else {
+        check(step === 2);
+        child.stdin.end();
+        const config = row.result.config;
+        check(config?.model === "gpt-6.3-astra" && config.model_reasoning_effort === "ultra");
+        console.log("codex 빈 프로필에서 Astra·Ultra 설정 확인");
+        check(config.agents?.enabled === false);
+        console.log("codex 하위 에이전트 비활성 확인");
+        for (const [i, arg] of args.entries()) {
+          if (arg === "--disable") check(config.features?.[args[i + 1]] === false);
+        }
+      }
+      step++;
+    }
+    check(step === 3 && (await closed)[0] === 0 && !failed);
+  } finally {
+    lines.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
 }
 
 async function test(root, systemRoot, executables) {
@@ -23,26 +70,46 @@ async function test(root, systemRoot, executables) {
   for (const provider of ["codex", "claude"]) {
     const exe = executables[provider];
     const env = isolatedEnv(provider, systemRoot, profiles[provider], scratch);
-    function help(args, environment = env) {
+    function diagnostic(args, environment = env, expectedExit = 0) {
+      check(!args.includes("-p") && !args.includes("--print") && args[0] !== "exec");
       const r = spawnSync(exe, args, {
         env: environment, cwd: scratch, shell: false, windowsHide: true, timeout: 12000,
         encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024,
       });
-      check(!r.error && r.status === 0 && !r.stderr.trim());
+      check(!r.error && r.status === expectedExit && r.stderr === "");
       return r.stdout;
     }
-    const version = help(["--version"]).trim().split(/\s+/);
+    const version = diagnostic(["--version"]).trim().split(/\s+/);
     check(version.includes(checkedVersions[provider]));
     const codex = provider === "codex";
     const browser = loginEnv(provider, systemRoot, profiles[provider]);
     mkdirSync(browser.LOCALAPPDATA);
     mkdirSync(browser.TEMP);
-    const login = help(codex ? ["login", "--help"] : ["auth", "login", "--help"], browser);
+    const login = diagnostic(codex ? ["login", "--help"] : ["auth", "login", "--help"], browser);
     if (!codex) check(login.includes("--claudeai"));
-    const options = help(codex ? ["help", "exec"] : ["--help"]);
-    const features = codex ? help(["features", "list"]) : "";
+    const options = diagnostic(codex ? ["help", "exec"] : ["--help"]);
+    const features = codex ? diagnostic(["features", "list"]) : "";
     const args = cliArgs(provider, "model");
+    if (codex) {
+      check(args.filter(arg => arg === "--model").length === 1);
+      check(isDeepStrictEqual(args.slice(-5), ["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-"]));
+      check(isDeepStrictEqual(args.filter(arg => arg.startsWith("agents.enabled=")), ["agents.enabled=false"]));
+      await verifyCodexSettings(exe, scratch, env);
+    } else {
+      // 이 버전은 --max-turns를 도움말에서 숨긴다. 고정 인수를 빈 프로필 조회로만 확인한다.
+      const flags = claudeModelOptions();
+      const probe = [...flags, ...cliArgs("claude", "auth")];
+      check(isDeepStrictEqual(probe, [
+        "--model", "claude-opus-5-6", "--effort", "medium", "--max-turns", "1",
+        "--permission-mode", "dontAsk", "--permission-prompts", "none", "--disallowedTools", "*", "--tools", "",
+        "--safe-mode", "--strict-mcp-config", "--setting-sources", "", "auth", "status", "--json",
+      ]));
+      check(isDeepStrictEqual(args.slice(-flags.length), flags));
+      check(JSON.parse(diagnostic(probe, env, 1)).loggedIn === false);
+      console.log(provider, "--max-turns 1 포함 고정 인수 · 빈 프로필에서 상태 조회만 확인");
+    }
     args.forEach((arg, i) => {
+      if (!codex && arg === "--max-turns") return;
       if (arg.startsWith("--")) check(options.includes(arg));
       if (arg === "--disable") check(features.split(/\r?\n/).some(line => line.split(/\s+/)[0] === args[i + 1]));
     });

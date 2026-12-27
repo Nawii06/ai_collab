@@ -33,7 +33,7 @@ function field(value: unknown) {
   return value;
 }
 
-function codexFields(stdout: string) {
+export function codexFields(stdout: string) {
   let next = 1;
   let response: Record<string, unknown> | undefined;
   for (const line of stdout.trim().split(/\r?\n/)) {
@@ -106,7 +106,10 @@ async function measure(driver: ProcessDriver, profile: AccountSource, key: Buffe
     }
   } catch (error) {
     if (signal.aborted) throw new CliFailure("cancelled");
-    if (error instanceof CliFailure && ["account_changed", "cleanup"].includes(error.code)) throw error;
+    if (error instanceof CliFailure &&
+        ["account_changed", "cleanup", "billing", "limit", "model_unavailable", "subscription_unknown"].includes(error.code)) {
+      throw error;
+    }
     throw new CliFailure("account_unknown");
   } finally {
     clearTimeout(timer);

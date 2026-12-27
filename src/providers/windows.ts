@@ -4,8 +4,10 @@ import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import { win32 as path } from "node:path";
 import type { Provider } from "../core/contracts.ts";
-import { accountQuery } from "./account.ts";
+import { accountQuery, codexFields } from "./account.ts";
 import { CliFailure } from "./failure.ts";
+import { codexSubscriptionOptions } from "./isolation.ts";
+import { inspectCodexSubscription } from "./subscription.ts";
 import { cliArgs, type Command, type Output, type ProcessDriver } from "./process.ts";
 
 // 상위 승인 단계에서 검증한 전용 경로만 받는다. 자동 탐색·부모 환경 복사는 하지 않는다.
@@ -38,6 +40,21 @@ export function isolatedEnv(provider: Provider, systemRoot: string, userProfile:
     ...common,
     CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
     CLAUDE_CODE_SAFE_MODE: "1",
+    CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
+    CLAUDE_CODE_FORK_SUBAGENT: "0",
+    CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: "1",
+    CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+    CLAUDE_CODE_DISABLE_CRON: "1",
+    CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+    CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+    CLAUDE_CODE_DISABLE_FAST_MODE: "1",
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+    CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: "1",
+    CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: "1",
+    CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
+    CLAUDE_CODE_MAX_RETRIES: "0",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_AUTOUPDATER: "1",
     DISABLE_TELEMETRY: "1",
@@ -176,13 +193,15 @@ async function stopTree(child: ChildProcessWithoutNullStreams, closed: Promise<n
   }
 }
 
-// app-server는 initialize 응답을 받은 뒤에만 나머지 두 줄을 받는다.
-// 외부에서 받은 명령은 쓰지 않으며, 계정 정보의 의미 판정은 계정 모듈에 맡긴다.
-function codexExchange(input: string, stdin: ChildProcessWithoutNullStreams["stdin"]) {
+// 계정 대조는 2개 응답으로 종료한다. 구독 점검은 계정 확인 뒤에만 두 조회를 순서대로 추가한다.
+function codexExchange(input: string, stdin: ChildProcessWithoutNullStreams["stdin"], subscription: boolean) {
   const boundary = input.indexOf("\n") + 1;
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let partial = "";
   let expected = 1;
+  const last = subscription ? 4 : 2;
+  const transcript: string[] = [];
+  const identity: string[] = [];
   return {
     start() {
       if (!boundary || boundary === input.length) throw new CliFailure("denied");
@@ -194,27 +213,44 @@ function codexExchange(input: string, stdin: ChildProcessWithoutNullStreams["std
       for (const line of lines) {
         const row: unknown = JSON.parse(line);
         if (!row || typeof row !== "object" || Array.isArray(row)) throw new CliFailure("malformed");
+        if (subscription) {
+          transcript.push(line);
+          if (expected <= 2) identity.push(line);
+        }
         if (!("id" in row) && "method" in row && typeof row.method === "string") continue;
         if ("error" in row) throw new CliFailure("provider_error");
-        if (!("id" in row) || row.id !== expected || expected > 2 || "method" in row ||
+        if (!("id" in row) || row.id !== expected || expected > last || "method" in row ||
             !("result" in row) || !row.result || typeof row.result !== "object" || Array.isArray(row.result)) {
           throw new CliFailure("malformed");
         }
         expected++;
         if (row.id === 1) stdin.write(input.slice(boundary), "utf8");
-        else stdin.end();
+        else if (row.id === last) stdin.end();
+        else if (row.id === 2) {
+          codexFields(identity.join("\n"));
+          stdin.write('{"id":3,"method":"model/list","params":{"includeHidden":true,"limit":100}}\n', "utf8");
+        } else stdin.write('{"id":4,"method":"account/rateLimits/read"}\n', "utf8");
       }
     },
-    complete() {
-      return expected === 3 && partial === "" && decoder.decode() === "";
+    complete(output: Output) {
+      if (expected !== last + 1 || partial !== "" || decoder.decode() !== "") throw new CliFailure("incomplete");
+      if (!subscription) return;
+      const state = inspectCodexSubscription(transcript.join("\n"));
+      if (!state.modelAvailable || !state.effortAvailable) throw new CliFailure("model_unavailable");
+      if (state.credits === "present") throw new CliFailure("billing");
+      if (state.quota === "exhausted") throw new CliFailure("limit");
+      if (state.credits !== "none" || state.quota !== "available") throw new CliFailure("subscription_unknown");
+      const data = Buffer.from(identity.join("\n") + "\n");
+      try { output("stdout", data); } finally { data.fill(0); }
     },
   };
 }
 
-async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output, accountOnly: boolean) {
+async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output, accountOnly: boolean,
+  subscription: boolean) {
   if (signal.aborted) throw new CliFailure("cancelled");
   const child = childProcess.spawn(command.executable, command.args, options);
-  const exchange = accountOnly && command.provider === "codex" ? codexExchange(command.input, child.stdin) : null;
+  const exchange = accountOnly && command.provider === "codex" ? codexExchange(command.input, child.stdin, subscription) : null;
   let bytes = 0;
   const closed = new Promise<number | null>(resolve => child.once("close", resolve));
   let stopping = false;
@@ -234,8 +270,13 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
     child[channel].on("error", fail);
     child[channel].on("data", (chunk: Buffer) => {
       if (stopping) return;
-      if (accountOnly && (bytes += chunk.byteLength) > 64 * 1024) return onStop(new CliFailure("overflow"));
-      try { output(channel, chunk); } catch { return fail(); }
+      if (accountOnly && (bytes += chunk.byteLength) > (subscription ? 2 * 1024 * 1024 : 65536)) {
+        return onStop(new CliFailure("overflow"));
+      }
+      if (subscription && channel === "stderr") return onStop(new CliFailure("account_unknown"));
+      if (!subscription) {
+        try { output(channel, chunk); } catch { return fail(); }
+      }
       if (!stopping && exchange && channel === "stdout") {
         try { exchange.receive(chunk); } catch (error) {
           onStop(error instanceof CliFailure ? error : new CliFailure("malformed"));
@@ -254,7 +295,8 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
       if (child.pid) await stopTree(child, closed, options);
       throw result;
     }
-    if (exchange && !exchange.complete()) throw new CliFailure("incomplete");
+    if (subscription && result !== 0) throw new CliFailure("account_unknown");
+    exchange?.complete(output);
     return result;
   } finally {
     stopping = true;
@@ -271,7 +313,11 @@ export function windowsAccountDriver(settings?: WindowsTrust): ProcessDriver {
   return driver(settings, true);
 }
 
-function driver(settings: WindowsTrust | undefined, accountOnly: boolean): ProcessDriver {
+export function windowsSubscriptionDriver(settings?: WindowsTrust): ProcessDriver {
+  return driver(settings, true, true);
+}
+
+function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits = false): ProcessDriver {
   const trust = settings && { ...settings, executables: { ...settings.executables }, profiles: { ...settings.profiles } };
   return {
     mode: "live",
@@ -326,9 +372,11 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean): Proce
         await checkWorkspace(cwd, original, provider);
         const env = isolatedEnv(provider, systemRoot, userProfile, cwd);
         const query = accountOnly ? accountQuery(provider) : { args, input };
+        const subscription = limits && provider === "codex";
+        const queryArgs = subscription ? [...query.args, ...codexSubscriptionOptions()] : query.args;
         launching = true;
-        return await launch({ provider, purpose, executable, args: query.args, input: query.input },
-          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly);
+        return await launch({ provider, purpose, executable, args: queryArgs, input: query.input },
+          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription);
       } catch (error) {
         if (error instanceof CliFailure) throw error;
         throw new CliFailure(launching ? "process" : "denied");

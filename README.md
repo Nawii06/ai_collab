@@ -76,6 +76,8 @@ powershell.exe -NoProfile -File scripts/isolation.ps1 login-claude
 
 계정 조회에 동의한 경우에만 `npm run check:accounts`를 실행합니다. 상태 조회 중 두 서비스와 통신할 수 있습니다. 구독 로그인 방식을 확인하고 각 계정·작업 공간·플랜을 두 번 비교합니다. 화면에는 판정만 표시합니다. 앞선 실행과 비교할 식별자나 승인을 저장하지 않습니다. 이 명령으로 모델 호출이 허용되지는 않습니다. 한도·추가 결제 차단은 [사용량 화면](ISSUES.md)에서 따로 확인합니다.
 
+구독 조건까지 조회하는 데 동의했다면 `npm run check:subscription`을 실행합니다. 두 전용 계정을 대조하고 Codex의 GPT-6.3 Astra와 Ultra 지원, 한도와 보유 크레딧을 확인합니다. Claude Code는 Pro 기본 모델인 Opus 5.6과 `medium`을 후보로 고정했습니다. 양쪽 자동 충전과 Claude 계정별 모델 선택·세션 한도·주간 한도·사용 크레딧은 직접 확인해야 합니다. [점검 절차](docs/profile-isolation.md)에 따라 확인이 빠지면 모의 실행을 유지합니다. 조회가 성공해도 실제 모델 요청은 시작되지 않습니다.
+
 ## 3. 대화를 바꿀 때
 
 ```text
