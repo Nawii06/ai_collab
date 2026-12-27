@@ -1,5 +1,5 @@
 ﻿# Windows PowerShell 5.1 · 공식 CLI 전용 격리 시험, 구독 로그인 및 계정 대조
-param([ValidateSet('test','login-codex','login-claude','check-codex','check-claude','accounts','subscription')][string] $Action = 'test')
+param([ValidateSet('test','login-codex','login-claude','check-codex','check-claude','accounts','subscription','trial-host')][string] $Action = 'test')
 $ErrorActionPreference = 'Stop'
 # 관리 정책을 읽거나 바꾸지 않는다. 정책이 있으면 로컬 격리 시험은 보류한다.
 foreach ($key in 'HKLM:\SOFTWARE\Policies\ClaudeCode', 'HKCU:\SOFTWARE\Policies\ClaudeCode') {
@@ -85,8 +85,26 @@ foreach ($ace in $actual.Access) {
     throw '임시 폴더 접근 범위를 확인하세요.'
   }
 }
+$handedOff = $false
 try {
-  if ($Action -eq 'test') {
+  if ($Action -eq 'trial-host') {
+    # 서명과 관리 정책을 통과한 두 바이너리로 일회용 빈 홈 시험을 먼저 완료한다.
+    $initial = @((Get-FileHash -LiteralPath $codex).Hash, (Get-FileHash -LiteralPath $claude).Hash)
+    & node (Join-Path $PSScriptRoot '..\tests\isolation.win.mjs') $windows $codex $claude $private | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '빈 홈 시험 실패' }
+    Confirm-CollabPublisher $codex 'OpenAI OpCo, LLC'
+    Confirm-CollabPublisher $claude 'Anthropic, PBC'
+    if ($initial[0] -ne (Get-FileHash -LiteralPath $codex).Hash -or
+        $initial[1] -ne (Get-FileHash -LiteralPath $claude).Hash) { throw '실행 파일 변경 감지' }
+    foreach ($name in 'codex\.codex','claude\.claude') {
+      if (!(Test-Path -LiteralPath (Join-Path $base $name) -PathType Container)) { throw '전용 프로필 필요' }
+    }
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $verified = @{ systemRoot=$windows; workRoot=$private; base=$base; codex=$codex; claude=$claude;
+                   codexHash=$initial[0]; claudeHash=$initial[1] }
+    [Console]::WriteLine(($verified | ConvertTo-Json -Compress))
+    $handedOff = $true
+  } elseif ($Action -eq 'test') {
     & node (Join-Path $PSScriptRoot '..\tests\isolation.win.mjs') $windows $codex $claude $private
   } else {
     & node (Join-Path $PSScriptRoot 'profiles.mjs') $Action $windows $codex $claude $local $private
@@ -94,7 +112,7 @@ try {
   $result = $LASTEXITCODE
 } finally {
   # Node가 자체 시험 자료를 회수한 뒤 빈 상위 폴더만 정리한다.
-  [IO.Directory]::Delete($private, $false)
+  if (!$handedOff) { [IO.Directory]::Delete($private, $false) }
 }
 if ($Action.StartsWith('login-') -and $result -ne 0) {
   [void](Read-Host '로그인이 완료되지 않았습니다. Enter를 누르면 닫습니다')

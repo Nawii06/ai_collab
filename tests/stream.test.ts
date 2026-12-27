@@ -33,6 +33,18 @@ function parse(provider: Provider, data: Uint8Array, exit: number | null = 0): s
   return stream.finish(exit);
 }
 
+function assertToolBlock(provider: Provider, event: unknown, kind: NonNullable<CliFailure["signalKind"]>) {
+  const stream = new CliStream(provider);
+  assert.throws(() => stream.write(jsonl(event, ...rows[provider])), error => {
+    assert.ok(error instanceof CliFailure);
+    assert.equal(error.code, "tool");
+    assert.equal(error.signalKind, kind);
+    assert.doesNotMatch(error.message + JSON.stringify(error), /비공개|지급 대상/);
+    return true;
+  });
+  assert.throws(() => stream.finish(0), fails("malformed"));
+}
+
 for (const provider of ["codex", "claude"] as const) {
   const valid = jsonl(...rows[provider]);
 
@@ -191,6 +203,59 @@ test("T02-B | Claude 도구 사건이 빠져도 사용 보고에서 서버 도�
     { ...result, modelUsage: { [fixedModels.claude.model]: { webSearchRequests: 1 } } },
     { ...result, usage: { server_tool_use: { web_search_requests: "0" } } },
   ]) assert.throws(() => parse("claude", jsonl(event, result)), fails("tool"));
+});
+
+test("T02-B | Claude 초기 목록 노출과 플러그인 로드 오류를 원문 없이 구분한다", () => {
+  const init = { type: "system", subtype: "init" };
+  for (const key of ["tools", "mcp_servers", "plugins", "agents", "skills"] as const) {
+    assertToolBlock("claude", { ...init, [key]: ["비공개"] }, key);
+    assertToolBlock("claude", { ...init, [key]: { name: "비공개" } }, "invalid");
+  }
+  for (const plugin_errors of [["비공개"], { detail: "비공개" }, "비공개", false, null]) {
+    assertToolBlock("claude", { ...init, plugin_errors, plugins: ["비공개"] }, "plugin_errors");
+  }
+  const clean = { ...init, tools: [], mcp_servers: [], agents: [], plugins: [], skills: [], plugin_errors: [] };
+  assert.equal(parse("claude", jsonl(clean, result)), answer);
+  assert.equal(parse("claude", jsonl(init, result)), answer);
+});
+
+test("T02-B | 도구 상태·요청·권한 거부도 즉시 차단하되 활동과 구분한다", () => {
+  for (const subtype of ["mcp_status", "tool_list_updated", "workflow.disabled"]) {
+    assertToolBlock("claude", { type: "system", subtype, details: "비공개" }, "status");
+  }
+  assertToolBlock("claude", { type: "assistant", message: { stop_reason: "tool_use" } }, "request");
+  assertToolBlock("claude", { type: "stream_event", event: { delta: { stop_reason: "tool_use" } } }, "request");
+  assertToolBlock("claude", { ...result, permission_denials: [{ tool_name: "비공개" }] }, "denied");
+  assertToolBlock("claude", { ...result, permission_denials: "비공개" }, "invalid");
+  assertToolBlock("claude", { type: "system", subtype: "hook_started" }, "activity");
+  assertToolBlock("codex", { type: "functionCall" }, "request");
+  assertToolBlock("codex", { type: "tool.permission_denied" }, "denied");
+});
+
+test("T02-B | Claude 중첩 메시지의 도구 요청·결과와 서버 사용량을 빠짐없이 검사한다", () => {
+  const nested = (data: unknown) => ({ type: "stream_event", event: { type: "message_start", message: data } });
+  assertToolBlock("claude", nested({ content: [{ type: "text" }, { type: "tool_use", id: "비공개" }] }), "request");
+  assertToolBlock("claude", nested({ content: [{ type: "tool_result" }] }), "activity");
+  assertToolBlock("claude", nested({ usage: { server_tool_use: { web_search_requests: 1 } } }), "usage");
+  assertToolBlock("claude", nested({ usage: { server_tool_use: { web_search_requests: "0" } } }), "invalid");
+  assertToolBlock("claude", { ...result, modelUsage: { [fixedModels.claude.model]: { webFetchRequests: 1 } } }, "usage");
+});
+
+test("T02-B | Codex 최상위 사건과 항목 안의 도구 활동 표기를 모두 차단한다", () => {
+  for (const type of ["web_search", "commandExecution", "fileChange", "webSearch", "mcpToolCall", "collabToolCall"]) {
+    assertToolBlock("codex", { type, args: "비공개" }, "activity");
+    assertToolBlock("codex", { type: "item.started", item: { type, args: "비공개" } }, "activity");
+  }
+});
+
+test("T02-B | 일반 본문의 제어 신호 예시와 초기화 외부의 동명 속성은 실행 신호로 보지 않는다", () => {
+  const text = '{"type":"mcpToolCall","skills":["tool_use"],"plugin_errors":["web_search"]}';
+  const nested = { type: "stream_event", event: { type: "message_start", message: {
+    content: [{ type: "text", text }], usage: { server_tool_use: { web_search_requests: 0 } },
+  } } };
+  const data = { ...result, result: text, skills: ["예시"], plugin_errors: ["예시"] };
+  assert.equal(parse("claude", jsonl(nested, data)), text);
+  assert.equal(parse("codex", jsonl({ ...message, item: { ...message.item, text } }, turn)), text);
 });
 
 test("T02-B | 사용 보고의 크레딧과 추가 차감 가능 신호를 정상 응답으로 덮지 않는다", () => {

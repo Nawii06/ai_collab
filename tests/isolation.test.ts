@@ -8,6 +8,17 @@ import { cliArgs } from "../src/providers/process.ts";
 import { output } from "./fixtures/cli.ts";
 import { ready } from "./fixtures/readiness.ts";
 
+const claudeSafe = ["--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--settings",
+  JSON.stringify({
+    enabledPlugins: {
+      "cc-plugin-agents-md@builtin": false,
+      "cc-plugin-plugin-authoring@builtin": false,
+      "cc-plugin-verbs@builtin": false,
+    },
+    pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "claude-md" } } },
+  }),
+];
+
 const init = { id: 1, result: {} };
 const result = {
   requiresOpenaiAuth: true, userId: "synthetic-private",
@@ -103,8 +114,8 @@ test("T02-B | 계정 조회는 초기화·조회만 허용하고 모델 전용 �
     assert.ok(!args.includes("--enable") && !args.includes("--ignore-rules"));
   }
   assert.ok(!query.args.includes("exec") && model.includes("--ignore-user-config") && model.includes("--ephemeral"));
-  const safe = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
-  assert.deepEqual(accountQuery("claude"), { args: [...safe, "auth", "status", "--json"], input: "" });
+  assert.deepEqual(accountQuery("claude"), { args: [...claudeSafe, "auth", "status", "--json"], input: "" });
+  assert.deepEqual(subscriptionLogin("claude"), [...claudeSafe, "auth", "login", "--claudeai"]);
   assert.deepEqual(cliArgs("claude", "auth"), accountQuery("claude").args);
   for (const provider of ["codex", "claude"] as const) {
     for (const args of [accountQuery(provider).args, cliArgs(provider, "auth"), subscriptionLogin(provider)]) {
@@ -126,8 +137,7 @@ test("T02-B | Codex 모델·추론 강도와 하위 에이전트 차단을 각�
 });
 
 test("T02-B | Claude는 Opus 5.6과 중간 추론으로 한 턴만 허용하고 내장 도구·MCP·하위 에이전트를 거부한다", () => {
-  const safe = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
-  assert.deepEqual(cliArgs("claude", "model"), ["-p", "--output-format", "stream-json", "--verbose", ...safe,
+  assert.deepEqual(cliArgs("claude", "model"), ["-p", "--output-format", "stream-json", "--verbose", ...claudeSafe,
     "--disable-slash-commands", "--no-session-persistence", "--model", "claude-opus-5-6", "--effort", "medium",
     "--max-turns", "1", "--permission-mode", "dontAsk", "--permission-prompts", "none",
     "--disallowedTools", "*", "--tools", ""]);

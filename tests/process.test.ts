@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prepareRunner } from "../src/providers/cli.ts";
+import { CliFailure } from "../src/providers/failure.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
 import { execute, limits, type ProcessDriver } from "../src/providers/process.ts";
 import { output, response, simulate } from "./fixtures/cli.ts";
@@ -128,3 +129,76 @@ for (const provider of ["codex", "claude"] as const) {
     }
   });
 }
+
+const sample = { provider: "codex", executable: ready("codex").executable!, purpose: "model", input: "합성 요청" } as const;
+
+test("T02-B | 모델 표준 오류가 한 바이트씩 들어와도 위험을 확인한 즉시 중단하고 최초 원인만 알린다", async () => {
+  for (const [text, code] of [
+    ["추가 결제", "billing"], ["사용 크레딧", "billing"], ["credit", "billing"],
+    ["사용 한도", "limit"], ["rate_limit", "limit"], ["HTTP 429", "limit"],
+    ["인증 만료", "expired"], ["authentication failed", "expired"],
+  ] as const) {
+    const risks: CliFailure[] = [];
+    const parent = new AbortController();
+    let stopped = false;
+    const driver: ProcessDriver = {
+      mode: "mock",
+      onRisk(error) { risks.push(error); parent.abort(); },
+      async run(_, signal, receive) {
+        for (const byte of Buffer.from("info: 합성 진단\n공유 금지 " + text)) receive("stderr", Buffer.of(byte));
+        stopped = signal.aborted && risks.length === 1;
+        receive("stderr", Buffer.from("credit limit expired"));
+        receive("stdout", Buffer.from("늦은 응답\n"));
+        throw new CliFailure("cancelled");
+      },
+    };
+    await assert.rejects(execute(driver, sample, parent.signal), { code });
+    assert.equal(stopped, true);
+    assert.deepEqual(risks.map(risk => risk.code), [code]);
+    assert.doesNotMatch(JSON.stringify(risks), /공유 금지|늦은 응답/);
+  }
+});
+
+test("T02-B | 같은 조각의 첫 위험과 개행 없는 마지막 제어 사건도 병렬 중단 신호로 전달한다", async () => {
+  for (const [channel, text, code] of [
+    ["stderr", "한도 도달 뒤 크레딧 사용", "limit"],
+    ["stderr", "인증 만료 후 결제 안내", "expired"],
+    ["stdout", '{"type":"billing.warning"}', "billing"],
+    ["stdout", '{"type":"model.fallback"}\n', "model_unavailable"],
+  ] as const) {
+    const risks: string[] = [];
+    const driver: ProcessDriver = {
+      mode: "mock",
+      onRisk(error) { risks.push(error.code); throw new Error("공유 금지"); },
+      async run(_, _signal, receive) { receive(channel, Buffer.from(text)); return 0; },
+    };
+    await assert.rejects(execute(driver, sample, new AbortController().signal), { code });
+    assert.deepEqual(risks, [code]);
+  }
+});
+
+test("T02-B | 구독 인증 조회와 위험 없는 모델 답변은 병렬 중단을 요청하지 않는다", async () => {
+  const risks: string[] = [];
+  let aborted = false;
+  const driver: ProcessDriver = {
+    mode: "mock",
+    onRisk(error) { risks.push(error.code); },
+    async run(command, signal, receive) {
+      if (command.purpose === "auth") receive("stderr", Buffer.from("Not logged in"));
+      else {
+        for (const byte of Buffer.from("info: 합성 확인")) receive("stderr", Buffer.of(byte));
+        receive("stdout", Buffer.from(
+          '{"type":"item.completed","item":{"type":"agent_message","text":"결제 429 만료"}}\n{"type":"turn.completed"}',
+        ));
+      }
+      aborted ||= signal.aborted;
+      return command.purpose === "auth" ? 1 : 0;
+    },
+  };
+  const signal = new AbortController().signal;
+  assert.deepEqual(await execute(driver, { ...sample, purpose: "auth", input: "" }, signal),
+    { purpose: "auth", auth: "signed_out" });
+  assert.deepEqual(await execute(driver, sample, signal), { purpose: "model", text: "결제 429 만료" });
+  assert.equal(aborted, false);
+  assert.deepEqual(risks, []);
+});

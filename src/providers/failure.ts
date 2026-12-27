@@ -8,10 +8,11 @@ const messages = {
   expired: "인증이 만료됐습니다.",
   billing: "추가 과금 가능성이 있어 중단했습니다.",
   model_unavailable: "승인된 모델과 추론 강도 조합을 확인하지 못했습니다.",
+  no_overlap: "첫 두 모델 프로세스의 실행 시간 중첩을 확인하지 못해 추가 요청을 중단했습니다.",
   subscription_unknown: "구독 한도나 크레딧 차단 근거가 불충분합니다.",
   account_unknown: "구독 계정과 작업 공간을 확인할 수 없어 승인을 무효화했습니다.",
   account_changed: "계정, 구독 또는 작업 공간이 바뀌어 승인이 만료됐습니다. 다시 확인하세요.",
-  tool: "허용하지 않은 도구 실행 사건을 감지했습니다.",
+  tool: "도구 또는 위임 관련 제어 신호를 감지했습니다.",
   timeout: "실행 제한 시간을 초과했습니다.",
   overflow: "표준 출력과 표준 오류의 합계가 제한을 초과했습니다.",
   cancelled: "실행을 취소했습니다.",
@@ -22,12 +23,23 @@ const messages = {
 
 export type FailureCode = keyof typeof messages;
 
+const toolSignals = {
+  tools: "초기 도구 목록", mcp_servers: "초기 MCP 목록", plugins: "초기 플러그인 목록",
+  agents: "초기 에이전트 목록", skills: "초기 스킬 목록", plugin_errors: "초기 플러그인 로드 오류",
+  status: "도구·위임 상태 알림", request: "도구·위임 요청", denied: "도구 권한 거부",
+  usage: "서버 도구 사용 보고", activity: "도구·위임 사건", invalid: "도구 제어 정보 형식 오류",
+} as const;
+type ToolSignal = keyof typeof toolSignals;
+
 // 공급자 출력, 경로, 예외 원문은 호출자에게 전달하지 않는다.
 export class CliFailure extends Error {
   readonly code: FailureCode;
+  readonly signalKind: ToolSignal | undefined;
 
-  constructor(code: FailureCode) {
-    super(messages[code]);
+  constructor(code: FailureCode, kind?: ToolSignal) {
+    const signalKind = code === "tool" && kind && Object.hasOwn(toolSignals, kind) ? kind : undefined;
+    super(messages[code] + (signalKind ? " (" + toolSignals[signalKind] + ")" : ""));
     this.code = code;
+    this.signalKind = signalKind;
   }
 }

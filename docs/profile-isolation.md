@@ -10,10 +10,40 @@
 |---|---|---|
 | Codex | `codex\.codex` | `CODEX_HOME`으로 지정한다. 공식 CLI가 전용 로그인을 유지한다. |
 | Claude Code | `claude\.claude` | `CLAUDE_CONFIG_DIR`로 지정한다. 공식 CLI가 전용 로그인을 유지한다. |
+| Claude 플러그인 | 실행별 임시 작업 폴더의 `claude-plugin-root` | 해당 실행에서만 사용한다. 파일이나 하위 폴더가 생기면 결과 채택을 중단한다. |
+| 첫 T02-L 기록 | `archive-T02-L-20261228\plugins` | 사용자 동의로 옮긴 원본 한 건이다. CLI의 홈이나 플러그인 경로로 사용하지 않는다. |
 | 로그인 브라우저 | 각 제공자 폴더의 `login-browser`와 그 아래 `temp` | 로그인할 때만 앱 데이터와 임시 경로로 지정한다. 브라우저 종료 후에도 세션 자료가 남을 수 있다. |
 | 진단 작업 공간 | 전용 폴더 밖의 시스템 드라이브에 매번 생성 | 사용자 자료와 분리한다. 실행을 마치면 해당 실행에서 만든 임시 자료만 회수한다. |
 
 [Windows 도우미](../scripts/isolation.ps1)는 기존 전용 폴더의 소유자가 현재 사용자인지 검사한다. 현재 사용자·SYSTEM·로컬 관리자 그룹 외에 접근을 허용한 항목이나 경로 연결이 있으면 중단한다. 임시 작업 공간은 생성 시점부터 현재 사용자와 SYSTEM만 허용하며 상위 폴더의 접근 권한을 상속하지 않는다.
+
+## BUG-012 격리와 복구
+
+2026-12-28 02:23:21 KST에 `claude\.claude\plugins\store`에 생긴 파일 한 개의 이름은 [Claude Code 내장 AGENTS.md 플러그인](https://code.claude.com/docs/en/memory#agentsmd)과 일치했다. 파일 본문은 열지 않았다. 이 시각과 이름만으로 플러그인이 지침을 읽었는지, 도구를 실행했는지, 당시 중단 신호를 냈는지는 알 수 없다.
+
+- 설치본 2.1.356의 빈 홈에서 `plugin list --json`으로 안전 모드 기본값, [세션 설정](https://code.claude.com/docs/en/settings-reference#enabledplugins) 적용, 기본값 복귀를 비교했다. 내장 6개 중 `agents-md`, `plugin-authoring`, `verbs`만 해당 세션에서 끈다. `privacy`, `flag-gate`, `flag`는 유지한다. 자동 지침 차단과 도구·위임 금지도 유지한다. 이 조회만으로는 기존 파일 생성이 재현되지 않았다.
+- [공식 환경 변수](https://code.claude.com/docs/en/env-vars) 중 `CLAUDE_CODE_PLUGIN_CACHE_DIR`로 플러그인 경로를 임시 작업 공간에 지정하고 `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`로 자동 등록을 막는다. 로그인용 브라우저 자료와 분리한다. 버전 검사와 로그인 도우미에도 같은 경로 검사를 적용한다.
+- 전용 홈에 `plugins`가 있으면 빈 폴더라도 상태 조회를 차단한다. 정상 응답이 와도 검사 시점에 전용 홈에 차단 경로가 생겼거나 임시 플러그인 경로가 링크이거나 비어 있지 않으면 결과를 폐기한다. 실행 중 생겼다가 검사 전에 사라진 파일까지 검출하는 방식은 아니다.
+- 빈 홈의 내장 기능 목록은 진단에만 사용한다. 모델 응답의 초기 도구·MCP·플러그인·에이전트·스킬 목록에 항목이 하나라도 있으면 여전히 중단한다. 보호용 내장 기능도 예외로 허용하지 않는다. 화면에는 제공자와 분류만 표시한다.
+
+### 보관 위치 확인과 원본 복구
+
+프로젝트 루트의 PowerShell에서 아래 명령으로 위치를 확인한다. [보관 도우미](../scripts/claude-plugin-record.ps1)는 경로를 인수로 받지 않는다. 전용 폴더 아래 고정 경로와 대상 한 건의 이름 형식·크기·시각·소유자·접근 권한·링크 여부를 검사한다.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File scripts/claude-plugin-record.ps1 inspect
+```
+
+이번에 실행한 `archive`는 `claude\.claude\plugins`를 같은 볼륨의 `archive-T02-L-20261228\plugins`로 옮겼다. 현재 기대값은 ‘대상 기록 1개 · 보관 경로’다. 기존 로그인과 설정은 이동하지 않았다.
+
+**원래 위치로 되돌리기로 결정한 경우에만** 전용 CLI와 협업실 실행을 마치고 보관 상태를 확인한 뒤 다음 명령을 실행한다. 복구하면 전용 홈의 `plugins` 차단이 다시 적용된다. 현재 실계정 경로에서 복구 명령을 실행하지 않았다.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File scripts/claude-plugin-record.ps1 restore
+powershell.exe -NoProfile -NonInteractive -File scripts/claude-plugin-record.ps1 inspect
+```
+
+복구 후 기대값은 ‘대상 기록 1개 · 활성 경로’다. 활성 경로와 보관 경로가 동시에 존재하거나 기록이 달라졌을 때는 덮어쓰거나 병합하지 말고 중단한다. 새 기록이 생기면 자동으로 옮기거나 삭제하지 않는다.
 
 ## 개발 설정과 지침을 함께 쓰는 방법
 
@@ -52,6 +82,7 @@
 |---|---|---|
 | 모의 시험 | `npm test`, `npm run demo` | 합성 자료와 모의 실행기를 사용한다. |
 | 준비 안내 | `npm run check:live` | 실행 조건만 표시한다. CLI와 계정을 조회하지 않는다. |
+| 시험 환경 검사 | `npm run check:live -- --check-host` | 공식 설치 파일의 서명·해시, 경로, 접근 권한과 빈 홈 시험, 전용 홈의 차단 경로 유무를 확인한다. 전용 로그인과 모델은 사용하지 않는다. |
 | 빈 프로필 검사 | `npm run test:isolation` | 서명된 CLI의 버전·옵션, 비로그인 판정, 상위 지침 차단과 임시 폴더 회수를 확인한다. |
 | 전용 계정 대조 | `npm run check:accounts` | 각 구독 인증을 확인하고 같은 제공자의 계정·작업 공간·플랜을 연속 두 번 대조한다. 공식 서비스와 통신할 수 있다. |
 | 구독 지원 점검 | `npm run check:subscription` | 전용 계정 대조에 Codex 모델 목록과 사용량 조회를 추가한다. 계정 조회에 동의한 경우에만 실행한다. 모델 요청은 없다. |
@@ -70,7 +101,9 @@ powershell.exe -NoProfile -File scripts/isolation.ps1 login-claude
 - [실행기](../src/providers/windows.ts)는 제공자별 `HOME`과 `USERPROFILE`을 지정하고 자식 환경을 재구성한다. 부모의 API 키·토큰·서버 설정을 전달하지 않는다. 두 프로필과 작업 폴더의 중첩, 상위 저장소·자동 지침, 알려진 관리 설정과 프로필의 자동 설정을 검사한다. Codex의 작업 폴더에는 빈 Git 구조만 준비한다.
 - Codex의 `account/read` 검증 후 구독 점검에 한해 `model/list`와 `account/rateLimits/read`를 순서대로 요청한다. [목록과 사용량 검증](../src/providers/subscription.ts)에서 조합 누락, 미완료 목록, Codex 한도 정보 간 충돌, 한도 소진, 크레딧 보유 또는 불명을 거부한다. 대화나 턴은 생성하지 않는다. 모델 실행용 `--ignore-user-config`를 계정 조회에 쓸 수 없어 전용 홈에 `config.toml`, `AGENTS.md`, `skills` 등이 있으면 조회도 차단한다. Claude는 안전 모드, 엄격한 MCP 설정과 빈 설정 출처를 지정한다.
 - [계정 대조](../src/providers/account.ts)는 Codex의 사용자·작업 공간과 Claude의 사용자·조직, 각 구독 플랜을 포함한 비교값을 실행별 임시 키로 만든다. 앱은 계정 원문과 비교값을 저장하지 않는다. 두 번 일치해도 이전 실행과 같은 계정인지는 확인할 수 없으며, 조회 사이의 일시적인 교체는 감지하지 못할 수 있다.
-- [별도 모델 시험](../src/providers/trial.ts)은 기본 차단 상태다. 승인된 호스트가 작업별 설치 정보와 [화면 확인 결과](../src/providers/readiness.ts)를 제공해야 한다. 현재 기본 진입점은 이 확인을 제공하지 않는다. 승인된 경우에도 첫 병렬 요청 전, 검토 전, 수정 전과 최종 확정 시 두 계정과 구독 조건을 재검사한다. 필수 정보가 없거나 조건이 바뀌면 승인을 폐기한다. 이미 보낸 요청은 회수할 수 없다.
+- [별도 모델 시험](../src/providers/trial.ts)은 기본 차단 상태다. `npm run check:live -- --live`만 대화형 Windows 터미널에서 [일회용 시험 환경](../src/providers/trial-host.ts)을 검증한다. 계정 조회 동의, 양쪽의 작업별 [화면 확인](../src/providers/readiness.ts)과 최종 예산 A 승인이 각각 필요하다. 직접 확인한 항목은 그 실행의 메모리에만 둔다. 화면의 실시간 변경은 자동 감지할 수 없으므로 위험을 발견하면 Ctrl+C로 중단한다.
+- 첫 병렬 요청 전, 검토 전, 수정 전과 최종 확정 시 양쪽 계정과 자동 조회 가능한 조건을 다시 검사한다. 제공자별 2건·총 4건은 앱이 시작하는 모델 요청의 상한이다. 서비스 내부 처리 횟수는 측정하지 않는다. 도구·과금 위험 신호가 확인되면 진행 중인 양쪽 작업을 취소한다. 이미 전송한 내용은 회수할 수 없다.
+- 2026-12-28 첫 시험은 [BUG-012](../ISSUES.md)에서 중단됐다. 프로필을 임의로 삭제하거나 기존 확인을 재사용하지 않는다.
 
 이 방식은 운영체제의 모든 파일 접근과 네트워크를 차단하지 않는다. 계정 대조만으로 남은 구독량이나 추가 결제 차단을 입증할 수 없다. [사용량과 결제 설정](../ISSUES.md)을 확인하고 불확실하면 모의 실행을 유지한다.
 

@@ -1,5 +1,7 @@
 import { won } from "./core/budget.ts";
 import { disclosure, runLiveTrial, type VerifiedSetup } from "./providers/trial.ts";
+import { openTrialHost } from "./providers/trial-host.ts";
+import { checkProfileLayout } from "./providers/windows.ts";
 
 export async function checkLive(
   args: readonly string[], setup?: VerifiedSetup,
@@ -22,7 +24,7 @@ export async function checkLive(
       ].join("\n"),
     };
   }
-  // 이 빌드에는 실사용을 승인한 설치 프로필이 없다. 사용자 인수로 신뢰 설정을 만들지 않는다.
+  // 일반 진입점이나 사용자 인수로 신뢰 설정을 대신할 수 없다.
   const report = await runLiveTrial(args, setup);
   if (report.status !== "completed") {
     return { exitCode: 1, text: `[실연동 보류] ${report.message} 모델 요청 시도 ${report.modelCalls}건.` };
@@ -30,12 +32,36 @@ export async function checkLive(
   return {
     exitCode: 0,
     text: `[실제 응답 검산] ${report.result.eligible}명, ${won(report.result.amount)}. ` +
+      `첫 두 모델 프로세스 중첩 ${report.overlapMs}ms · 제공자별 2건. ` +
       "사용량과 크레딧 변동을 대조하기 전까지 실사용 판정은 보류합니다.",
   };
 }
 
+async function main(args: string[]) {
+  const verifyOnly = args.length === 1 && args[0] === "--check-host";
+  const live = args.length === 1 && args[0] === "--live" &&
+    process.stdin.isTTY && process.stdout.isTTY && !("CI" in process.env);
+  let host: ReturnType<typeof openTrialHost> | undefined;
+  try {
+    if (verifyOnly || live) {
+      host = openTrialHost();
+      await checkProfileLayout(host.setup.trust);
+    }
+    if (verifyOnly) {
+      console.log("서명·설치 파일·전용 경로·빈 홈 격리 확인 · 계정 조회와 모델 요청 0건");
+      return;
+    }
+    const result = await checkLive(args, host?.setup);
+    console.log(result.text);
+    process.exitCode = result.exitCode;
+  } finally {
+    host?.close();
+  }
+}
+
 if (import.meta.main) {
-  const result = await checkLive(process.argv.slice(2));
-  console.log(result.text);
-  process.exitCode = result.exitCode;
+  main(process.argv.slice(2)).catch(() => {
+    console.error("[실연동 보류] Windows 시험 환경의 검증 또는 임시 폴더 회수에 실패했습니다. 재실행 전 상태를 확인하세요.");
+    process.exitCode = 1;
+  });
 }

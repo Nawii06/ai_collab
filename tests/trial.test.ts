@@ -6,7 +6,9 @@ import { checkLive } from "../src/check-live.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
 import type { Command } from "../src/providers/process.ts";
 import { blockMessages, type BlockCode, type Profile } from "../src/providers/readiness.ts";
-import { runMockTrial } from "../src/providers/trial.ts";
+import { firstPairMonitor, runMockTrial, TrialLimit } from "../src/providers/trial.ts";
+import { checkedVersions } from "../src/providers/isolation.ts";
+import { canonicalBinary, confirmTrialUsage } from "../src/providers/trial-host.ts";
 import { output, response, simulate } from "./fixtures/cli.ts";
 import { ready } from "./fixtures/readiness.ts";
 
@@ -159,9 +161,86 @@ test("T02-B | 첫 병렬 요청 시작 직후 한쪽 추가 과금이 가능해�
     assert.equal(report.code, "billing");
     assert.equal(report.modelCalls, 1);
     assert.equal(driver.modelCalls, 1);
-    assert.deepEqual(report.events.map(e => e.source), ["codex"]);
+    // 첫 답변도 확정 전이면 폐기한다. 중단 이후 도착한 출력은 채택하지 않는다.
+    assert.deepEqual(report.events, []);
     assert.equal(driver.active, 0);
   }
+});
+
+test("T02-B | 예산 A의 네 요청만 정해진 순서로 제공자별 두 번까지 허용한다", () => {
+  const limit = new TrialLimit();
+  for (const p of ["codex", "claude", "claude", "codex"] as const) {
+    assert.throws(() => limit.reserve(p === "codex" ? "claude" : "codex"), { code: "denied" });
+    limit.reserve(p);
+  }
+  for (const p of ["codex", "claude"] as const) assert.throws(() => limit.reserve(p), { code: "denied" });
+  assert.equal(limit.total, 4);
+});
+
+test("T02-B | 병렬 모델 한쪽에서 과금 위험을 감지하면 상대의 진행 중인 요청도 취소한다", async () => {
+  for (const bad of ["codex", "claude"]) {
+    const driver = new MockProcess(cmd => {
+      if (cmd.purpose === "auth") return simulate(cmd);
+      if (cmd.provider !== bad) return { ...simulate(cmd), waitMs: 1000 };
+      return {
+        waitMs: 5, chunks: [{ channel: "stderr", data: "추가 결" }, { channel: "stderr", data: "제" }], exitCode: 1,
+      };
+    });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "blocked");
+    assert.equal(report.code, "billing");
+    assert.equal(report.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+    assert.deepEqual(report.events, []);
+  }
+});
+
+test("T02-B | 도구 신호 차단 시 제공자와 고정 분류만 남기고 제어 사건 원문은 폐기한다", async () => {
+  for (const [provider, row, expected] of [
+    ["claude", { type: "system", subtype: "init", plugins: ["비공개"] }, /Claude Code .*초기 플러그인 목록/],
+    ["claude", { type: "system", subtype: "init", agents: ["비공개"] }, /Claude Code .*초기 에이전트 목록/],
+    ["claude", { type: "result", usage: { server_tool_use: { private: 1 } } }, /Claude Code .*서버 도구 사용 보고/],
+    ["codex", { type: "item.started", item: { type: "web_search", args: "비공개" } }, /Codex .*도구·위임 사건/],
+  ] as const) {
+    const driver = new MockProcess(cmd => cmd.purpose === "auth" ? simulate(cmd) :
+      cmd.provider === provider ? { ...output(JSON.stringify(row) + "\n"), waitMs: 3 } : { ...simulate(cmd), waitMs: 500 });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "tool");
+    assert.match(report.message, expected);
+    assert.doesNotMatch(JSON.stringify(report), /비공개|private|web_search/);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.active, 0);
+    assert.equal(report.events.length, 0);
+  }
+});
+
+test("T02-B | 실제 첫 프로세스 두 개의 중첩 증거가 없으면 추가 전송을 보류한다", () => {
+  let time = 0n;
+  let risk = false;
+  const pair = firstPairMonitor(p => ({ ...ready(p), version: checkedVersions[p],
+    billing: risk && p === "claude" ? "possible" : "blocked" }), () => (time += 1_000_000n));
+  const m = pair.monitor;
+  m.beforeLaunch("codex");
+  m.started("codex");
+  m.started("claude");
+  m.exited("codex");
+  assert.throws(pair.overlapMs, { code: "no_overlap" });
+  m.exited("claude");
+  assert.equal(pair.overlapMs(), 1);
+  m.started("claude");
+  m.exited("claude");
+  assert.equal(pair.overlapMs(), 1);
+  risk = true;
+  assert.throws(() => m.beforeLaunch("codex"), { code: "billing" });
+  const late = firstPairMonitor(p => ({ ...ready(p), version: checkedVersions[p] }));
+  late.monitor.started("claude");
+  late.monitor.exited("claude");
+  assert.throws(() => late.monitor.beforeLaunch("codex"), { code: "no_overlap" });
+  late.monitor.started("codex");
+  late.monitor.exited("codex");
+  assert.throws(late.overlapMs, { code: "no_overlap" });
 });
 
 test("T02-A | 손상된 초안은 전달하지 않고 상대의 독립 검산만 남긴다", async () => {
@@ -215,6 +294,7 @@ test("T02-B | 자동 시험에서는 합성 설치 설정이 있어도 대화형
   const setup = {
     inspect,
     usage: () => assert.fail("사용량 조회 금지"),
+    confirm: async () => assert.fail("대화형 확인 금지"),
     trust: {
       executables: { codex: ready("codex").executable!, claude: ready("claude").executable! },
       workRoot: "C:\\Synthetic", systemRoot: "C:\\Windows",
@@ -226,6 +306,27 @@ test("T02-B | 자동 시험에서는 합성 설치 설정이 있어도 대화형
   assert.match(result.text, /대화형 로컬 터미널/);
   assert.equal(inspect.mock.callCount(), 0);
   assert.equal(spawn.mock.callCount(), 0);
+});
+
+test("T02-B | 서명된 CLI 조회 경로는 대소문자만 보정하고 다른 경로·축약·우회는 거부한다", () => {
+  const canonical = "C:\\TestTools\\codex.exe";
+  assert.equal(canonicalBinary("c:\\testtools\\Codex.exe", canonical), canonical);
+  for (const source of ["D:\\TestTools\\codex.exe", "C:\\TESTTO~1\\codex.exe", "C:\\a\\..\\TestTools\\codex.exe"]) {
+    assert.throws(() => canonicalBinary(source, canonical), { code: "denied" });
+  }
+});
+
+test("T02-B | 자동 충전 및 Claude 구독 확인이 각각 명시된 경우에만 작업별 확인을 발급한다", async () => {
+  for (const answers of [[], ["예산 A 승인"], ["GPT 확인"], ["GPT 확인", "확인 불가"], ["Claude 확인", "GPT 확인"]]) {
+    await assert.rejects(confirmTrialUsage(async () => answers.shift() ?? ""), { code: "subscription_unknown" });
+  }
+  const answers = ["GPT 확인", "Claude 확인"];
+  const usage = await confirmTrialUsage(async () => answers.shift()!);
+  assert.equal(usage("codex")?.autoReload, "off");
+  const state = usage("claude");
+  assert.ok(state?.provider === "claude");
+  assert.deepEqual([state.model, state.effort, state.usageCredits, state.autoReload],
+    ["claude-opus-5-6", "medium", "off", "off"]);
 });
 
 test("T02-A | 최종 합계가 틀리면 네 번째 응답을 채택하지 않고 자동 재요청도 하지 않는다", async () => {

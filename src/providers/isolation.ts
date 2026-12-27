@@ -23,8 +23,19 @@ export function codexIsolation(): string[] {
   ];
 }
 
+// 2.1.356의 안전 모드에서도 내장 플러그인은 기본 활성 상태다.
+// 보호용 privacy, flag-gate, flag는 유지하고 입력·스킬·표시 확장만 세션에서 끈다.
+const claudeSession = JSON.stringify({
+  enabledPlugins: {
+    "cc-plugin-agents-md@builtin": false,
+    "cc-plugin-plugin-authoring@builtin": false,
+    "cc-plugin-verbs@builtin": false,
+  },
+  pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "claude-md" } } },
+});
+
 export function claudeIsolation(): string[] {
-  return ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
+  return ["--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--settings", claudeSession];
 }
 
 export function codexModelOptions(): string[] {

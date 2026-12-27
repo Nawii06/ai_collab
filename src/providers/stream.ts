@@ -48,9 +48,21 @@ function checkRateLimit(info: unknown) {
   }
 }
 
-function toolKind(value: unknown): boolean {
-  return typeof value === "string" &&
-    /(?:^|[._-])(?:tool|hook|mcp|sub_?agent|agent_?spawn|spawn_?agent|function_call|fork|advisor|workflow)(?:[._-]|$)/i.test(value);
+const toolEvent = /(?:^|[._-])(?:tool|hook|mcp|sub_?agent|agent_?spawn|spawn_?agent|function_call|fork|advisor|workflow|command_execution|file_change|web_search)(?:[._-]|$)/i;
+
+// 이름 표기만 정규화한다. 상태 표시나 권한 요청도 차단하되 실행으로 단정하지 않는다.
+function checkToolSignal(value: unknown, stopReason = false): void {
+  if (typeof value !== "string") return;
+  const tag = value.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[.-]/g, "_").toLowerCase();
+  if (!toolEvent.test(value) && !toolEvent.test(tag)) return;
+  if (/(?:^|_)(?:denied|denial)$/.test(tag)) throw new CliFailure("tool", "denied");
+  if (/(?:^|_)(?:status|list|enabled|disabled)(?:_updated|_changed)?$/.test(tag)) {
+    throw new CliFailure("tool", "status");
+  }
+  if (stopReason || /(?:^|_)(?:tool_use|function_call|request|request_approval)$/.test(tag)) {
+    throw new CliFailure("tool", "request");
+  }
+  throw new CliFailure("tool", "activity");
 }
 
 // 공급자별 메타데이터가 없을 수 있다. 명시된 값은 승인된 모델과 강도를 모두 만족해야 한다.
@@ -108,7 +120,13 @@ function checkEvent(provider: Provider, row: Row): void {
       /^(?:billing|payment_required|credits_required|credits_used|overage)(?:[._]|$)/i.test(value))) {
     throw new CliFailure("billing");
   }
-  if (toolKind(row.type) || toolKind(row.subtype) || toolKind(row.stop_reason)) throw new CliFailure("tool");
+  if (provider === "claude" && row.permission_denials != null) {
+    if (!Array.isArray(row.permission_denials)) throw new CliFailure("tool", "invalid");
+    if (row.permission_denials.length) throw new CliFailure("tool", "denied");
+  }
+  checkToolSignal(row.type);
+  checkToolSignal(row.subtype);
+  checkToolSignal(row.stop_reason, true);
   if (row.error != null || row.is_error === true ||
       (typeof row.status === "string" && /^(failed|error|cancelled|interrupted|incomplete)$/.test(row.status)) ||
       (typeof row.type === "string" && /(^|[._])(error|failed|cancelled|interrupted)$/.test(row.type)) ||
@@ -119,11 +137,41 @@ function checkEvent(provider: Provider, row: Row): void {
   if (isRow(row.usage)) checkRunSettings(provider, row.usage);
 }
 
+function checkToolCount(count: unknown): void {
+  if (count === 0) return;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) throw new CliFailure("tool", "invalid");
+  throw new CliFailure("tool", "usage");
+}
+
+function checkClaudeTools(row: Row): void {
+  // 개별 도구 사건이 빠진 경우에도 사용 보고에 남은 호출을 확인한다.
+  if (isRow(row.usage) && row.usage.server_tool_use != null) {
+    if (!isRow(row.usage.server_tool_use)) throw new CliFailure("tool", "invalid");
+    for (const count of Object.values(row.usage.server_tool_use)) checkToolCount(count);
+  }
+  if (isRow(row.content_block)) checkToolSignal(row.content_block.type);
+  if (Array.isArray(row.content)) {
+    for (const block of row.content) if (isRow(block)) checkToolSignal(block.type);
+  }
+  if (isRow(row.delta)) checkToolSignal(row.delta.stop_reason, true);
+  if (row.deferred_tool_use != null) throw new CliFailure("tool", "request");
+  if ((row.type === "system" && typeof row.subtype === "string" && /^task_(started|progress|notification)$/.test(row.subtype)) ||
+      row.agent_id != null || row.tool_use_id != null || row.parent_tool_use_id != null || row.local_command != null) {
+    throw new CliFailure("tool", "activity");
+  }
+}
+
 function checkClaudeEvent(row: Row): void {
   if (row.type === "system" && row.subtype === "init") {
     if (row.apiKeySource !== undefined && row.apiKeySource !== "none") throw new CliFailure("billing");
-    for (const list of [row.tools, row.mcp_servers, row.plugins, row.agents]) {
-      if (list !== undefined && (!Array.isArray(list) || list.length)) throw new CliFailure("tool");
+    if (row.plugin_errors !== undefined && (!Array.isArray(row.plugin_errors) || row.plugin_errors.length)) {
+      throw new CliFailure("tool", "plugin_errors");
+    }
+    for (const key of ["tools", "mcp_servers", "plugins", "agents", "skills"] as const) {
+      const list = row[key];
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) throw new CliFailure("tool", "invalid");
+      if (list.length) throw new CliFailure("tool", key);
     }
   }
   const limits = isRow(row.usage_report) && row.usage_report.rate_limits;
@@ -131,35 +179,21 @@ function checkClaudeEvent(row: Row): void {
       (!isRow(limits.extra_usage) || limits.extra_usage.is_enabled !== false)) {
     throw new CliFailure("billing");
   }
-  const message = isRow(row.message) ? row.message : {};
   const event = isRow(row.event) ? row.event : {};
-  checkEvent("claude", message);
-  checkEvent("claude", event);
-  if (isRow(event.message)) checkEvent("claude", event.message);
-  // 개별 도구 사건이 빠진 경우에도 사용 보고에 남은 호출을 확인한다.
-  for (const usage of [row.usage, message.usage, event.usage]) {
-    if (!isRow(usage) || usage.server_tool_use == null) continue;
-    if (!isRow(usage.server_tool_use) || Object.values(usage.server_tool_use).some(count => count !== 0)) {
-      throw new CliFailure("tool");
-    }
+  // 본문과 도구 인자는 순회하지 않고 정해진 메시지 위치만 확인한다.
+  for (const part of [row, row.message, event, event.message]) {
+    if (!isRow(part)) continue;
+    if (part !== row) checkEvent("claude", part);
+    checkClaudeTools(part);
   }
   if (isRow(row.modelUsage)) {
     for (const [name, stats] of Object.entries(row.modelUsage)) {
       if (name !== fixedModels.claude.model) throw new CliFailure("model_unavailable");
       if (!isRow(stats)) throw new CliFailure("malformed");
-      if (stats.webSearchRequests != null && stats.webSearchRequests !== 0) throw new CliFailure("tool");
+      if (stats.webSearchRequests != null) checkToolCount(stats.webSearchRequests);
+      if (stats.webFetchRequests != null) checkToolCount(stats.webFetchRequests);
       checkRunSettings("claude", stats);
     }
-  }
-  const block = event.content_block;
-  const content = Array.isArray(message.content) ? message.content : [];
-  if ((row.type === "system" && typeof row.subtype === "string" && /^task_(started|progress|notification)$/.test(row.subtype)) ||
-      (row.permission_denials != null && (!Array.isArray(row.permission_denials) || row.permission_denials.length)) ||
-      row.agent_id != null || row.tool_use_id != null || row.parent_tool_use_id != null ||
-      row.local_command != null || row.deferred_tool_use != null ||
-      (isRow(event.delta) && toolKind(event.delta.stop_reason)) ||
-      (isRow(block) && toolKind(block.type)) || content.some(part => isRow(part) && toolKind(part.type))) {
-    throw new CliFailure("tool");
   }
 }
 
@@ -240,9 +274,6 @@ export class CliStream {
     const item = row.item;
     if (!isRow(item) || typeof item.type !== "string") throw new CliFailure("malformed");
     checkEvent("codex", item);
-    if (["command_execution", "file_change", "web_search"].includes(item.type)) {
-      throw new CliFailure("tool");
-    }
     if (row.type === "item.completed" && item.type === "agent_message" &&
         (item.phase == null || item.phase === "final_answer")) {
       this.#answer = answerText(item.text);

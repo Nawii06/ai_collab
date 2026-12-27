@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { accountQuery } from "../src/providers/account.ts";
 import { cliArgs, execute, type Command } from "../src/providers/process.ts";
 import {
-  isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver, type WindowsTrust,
+  checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver, type WindowsTrust,
 } from "../src/providers/windows.ts";
 
 const trust: WindowsTrust = {
@@ -209,6 +209,8 @@ test("T02-B | 지정한 Windows 변수와 Claude의 도구·위임·Fast·재시
   });
   assert.deepEqual(isolatedEnv("claude", systemRoot, userProfile, cwd), {
     ...common, CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
+    CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(cwd, "claude-plugin-root"),
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
     CLAUDE_CODE_SAFE_MODE: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
     CLAUDE_CODE_FORK_SUBAGENT: "0", CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: "1",
@@ -226,7 +228,13 @@ test("T02-B | 지정한 Windows 변수와 Claude의 도구·위임·Fast·재시
 test("T02-B | 로그인 브라우저의 로컬 자료와 임시 파일은 제공자별 전용 경로에만 둔다", () => {
   for (const provider of ["codex", "claude"] as const) {
     const home = trust.profiles[provider];
-    const login = loginEnv(provider, trust.systemRoot, home);
+    const login = loginEnv(provider, trust.systemRoot, home, trust.workRoot);
+    if (provider === "claude") {
+      assert.ok("CLAUDE_CODE_PLUGIN_CACHE_DIR" in login);
+      assert.equal(login.CLAUDE_CODE_PLUGIN_CACHE_DIR, path.join(trust.workRoot, "claude-plugin-root"));
+    } else {
+      assert.ok(!("CLAUDE_CODE_PLUGIN_CACHE_DIR" in login));
+    }
     assert.equal(login.LOCALAPPDATA, path.join(home, "login-browser"));
     assert.equal(login.APPDATA, login.LOCALAPPDATA);
     assert.equal(login.TEMP, path.join(login.LOCALAPPDATA, "temp"));
@@ -258,6 +266,7 @@ test("T02-B | Codex 자동 설정과 Claude 관리 파일이 존재하면 내용
     ["codex", path.join(trust.profiles.codex, ".codex", ".env")],
     ["codex", path.join(trust.profiles.codex, ".codex", "hooks.json")],
     ["claude", path.join(trust.profiles.claude, ".claude", "settings.json")],
+    ["claude", path.join(trust.profiles.claude, ".claude", "plugins")],
     ["claude", path.join(trust.profiles.claude, ".claude", "rules")],
     ["claude", "C:\\Program Files\\ClaudeCode\\managed-mcp.json"],
     ["claude", "C:\\Program Files\\ClaudeCode\\managed-settings.d"],
@@ -269,6 +278,54 @@ test("T02-B | Codex 자동 설정과 Claude 관리 파일이 존재하면 내용
   }
   assert.equal(state.calls.length, 0);
 });
+
+test("T02-B | 버전 확인과 로그인에 쓰는 임시 경로도 플러그인 자료가 있으면 차단한다", async t => {
+  const { state } = sandbox(t);
+  const root = path.join(trust.workRoot, "claude-plugin-root");
+  state.entries.add(root);
+  await checkProfileLayout(trust, "claude");
+  state.entries.add(path.join(root, "store"));
+  await assert.rejects(checkProfileLayout(trust, "claude"), { code: "denied" });
+  await assert.rejects(checkProfileLayout(trust), { code: "denied" });
+  assert.equal(state.calls.length, 0);
+});
+
+test("T02-B | 보관 위치의 기록은 실행 경로가 아니며 전용 홈 안의 같은 기록은 차단한다", async t => {
+  const { state } = sandbox(t);
+  const stored = path.join(path.dirname(trust.profiles.claude), "archive-T02-L-20261228", "plugins");
+  const active = path.join(trust.profiles.claude, ".claude", "plugins");
+  const marker = "store\\cc-plugin-agents-md_builtin-000000000000.json";
+  state.entries.add(stored).add(path.join(stored, marker));
+  await checkProfileLayout(trust);
+  state.entries.add(active).add(path.join(active, marker));
+  await assert.rejects(checkProfileLayout(trust), { code: "denied" });
+  await assert.rejects(windowsSubscriptionDriver(trust).run(account("claude"), new AbortController().signal, () => {}),
+    { code: "denied" });
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.removed.length, 0);
+});
+
+for (const target of ["home", "cache", "linked", "empty"] as const) {
+  test("T02-B | Claude가 실행 중 만든 플러그인 경로를 결과 채택 전에 다시 확인한다 · " + target, async t => {
+    const { state, child } = sandbox(t);
+    const cache = path.join(cwd, "claude-plugin-root");
+    state.start = () => {
+      if (target === "home") state.entries.add(path.join(trust.profiles.claude, ".claude", "plugins"));
+      else state.entries.add(cache);
+      if (target === "cache") state.entries.add(path.join(cache, "store"));
+      if (target === "linked") state.link = cache;
+      child.stdout.write('{"type":"result","subtype":"success","is_error":false,"result":"합성 결과"}\n');
+      child.emit("close", 0);
+    };
+    const result = execute(windowsDriver(trust), {
+      provider: "claude", executable: trust.executables.claude, purpose: "model", input: "합성 요청",
+    }, new AbortController().signal);
+    if (target === "empty") assert.deepEqual(await result, { purpose: "model", text: "합성 결과" });
+    else await assert.rejects(result, { code: "denied" });
+    assert.equal(state.calls[0]?.options.env?.CLAUDE_CODE_PLUGIN_CACHE_DIR, cache);
+    assert.deepEqual(state.removed, [cwd]);
+  });
+}
 
 test("T02-B | 상위 지침, MCP, 실행 직전 생긴 자동 설정은 계정 조회도 차단한다", async t => {
   const { state } = sandbox(t);

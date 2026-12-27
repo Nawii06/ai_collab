@@ -7,9 +7,9 @@ import { CliFailure, type FailureCode } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { ProcessDriver } from "./process.ts";
 import type { BlockCode } from "./readiness.ts";
-import { windowsSubscriptionDriver, windowsDriver, type WindowsTrust } from "./windows.ts";
+import { windowsSubscriptionDriver, windowsDriver, type ModelMonitor, type WindowsTrust } from "./windows.ts";
 import { bindAccounts } from "./account.ts";
-import { fixedModels } from "./isolation.ts";
+import { checkedVersions, fixedModels } from "./isolation.ts";
 import { subscriptionInspector, type UsageCheck } from "./readiness.ts";
 
 const sample = { applicants: 10, cancelled: 1, unitPrice: 2_000_000 };
@@ -22,7 +22,7 @@ export const disclosure = [
   "고정 모델은 " + fixedModels.codex.model + " / " + fixedModels.codex.effort + " 및 " +
     fixedModels.claude.model + " / " + fixedModels.claude.effort + "입니다. 하위 에이전트·도구·Fast 모드는 허용하지 않습니다.",
   "Codex 초안과 Claude 검산을 동시에 요청합니다. 초안의 인원·금액만 Claude에 보내고 검토한 인원·금액만 Codex에 보냅니다.",
-  "모델 요청은 최대 4건입니다. 구독량이 소모되며 추가 결제·크레딧 차감 가능성이 있으면 중단하세요.",
+  "모델 요청은 최대 4건입니다. 제공자별 2건을 넘지 않습니다. 구독량이 소모되며 추가 결제·크레딧 차감 가능성이 있으면 중단하세요.",
   "실행 전후 두 공식 사용량 화면에서 구독 잔여량·보유 크레딧·자동 충전·추가 결제 내역을 확인하세요.",
 ].join("\n");
 
@@ -33,7 +33,7 @@ type Report = {
   modelCalls: number;
   events: CliEvent[];
 } & (
-  | { status: "completed"; result: Totals }
+  | { status: "completed"; result: Totals; overlapMs?: number }
   | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string }
 );
 
@@ -54,24 +54,73 @@ function extract(text: string, draft: boolean): Totals {
 
 type Accounts = Awaited<ReturnType<typeof bindAccounts>>;
 
-async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSignal, accounts?: Accounts): Promise<Report> {
+export class TrialLimit {
+  #attempts = { codex: 0, claude: 0 };
+  get total() { return this.#attempts.codex + this.#attempts.claude; }
+  reserve(provider: Provider) {
+    if (this.total >= 4 || this.#attempts[provider] >= 2 ||
+        (["codex", "claude", "claude", "codex"] as const)[this.total] !== provider) throw new CliFailure("denied");
+    this.#attempts[provider]++;
+  }
+}
+
+export function firstPairMonitor(inspect: Inspect, now = () => process.hrtime.bigint()) {
+  const start: Partial<Record<Provider, bigint>> = {};
+  const end: Partial<Record<Provider, bigint>> = {};
+  const monitor: ModelMonitor = {
+    beforeLaunch(provider) {
+      // 경로·작업 공간 검사 중 한쪽 조건이 바뀌었거나 이미 종료됐다면 전송하지 않는다.
+      for (const p of ["codex", "claude"] as const) {
+        if (inspectProfile(p, inspect).version !== checkedVersions[p]) throw new CliFailure("denied");
+      }
+      if (start[provider] === undefined && (end.codex !== undefined || end.claude !== undefined)) {
+        throw new CliFailure("no_overlap");
+      }
+    },
+    started(provider) { start[provider] ??= now(); },
+    exited(provider) { end[provider] ??= now(); },
+  };
+  function overlapMs() {
+    if (start.codex === undefined || start.claude === undefined || end.codex === undefined || end.claude === undefined) {
+      throw new CliFailure("no_overlap");
+    }
+    const later = start.codex > start.claude ? start.codex : start.claude;
+    const earlier = end.codex < end.claude ? end.codex : end.claude;
+    if (earlier <= later) throw new CliFailure("no_overlap");
+    return Number(earlier - later) / 1_000_000;
+  }
+  return { monitor, overlapMs };
+}
+
+async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSignal, accounts?: Accounts,
+  pair?: ReturnType<typeof firstPairMonitor>): Promise<Report> {
   const mode = driver.mode;
   const taskId = randomUUID();
   const events: CliEvent[] = [];
-  let modelCalls = 0;
+  const limit = new TrialLimit();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([parent, stop.signal]);
+  let risk: CliFailure | Blocked | undefined;
+  let riskSource: Provider | undefined;
+  function interrupt(error: CliFailure | Blocked) {
+    risk ??= error;
+    stop.abort();
+  }
   const counted: ProcessDriver = {
     mode,
+    onRisk(error, provider) {
+      if (!risk) riskSource = provider;
+      interrupt(error);
+    },
     run(command, cancel, output) {
-      if (command.purpose === "model") {
-        if (modelCalls >= 4) throw new CliFailure("denied");
-        modelCalls++;
-      }
+      if (signal.aborted || cancel.aborted) throw new CliFailure("cancelled");
+      if (command.purpose === "model") limit.reserve(command.provider);
       return driver.run(command, cancel, output);
     },
   };
   try {
     if (signal.aborted) throw new CliFailure("cancelled");
-    if (mode === "live" && !accounts) throw new CliFailure("denied");
+    if (mode === "live" && (!accounts || !pair)) throw new CliFailure("denied");
     const original = { codex: inspectProfile("codex", inspect), claude: inspectProfile("claude", inspect) };
     const recheck: Inspect = provider => {
       const current = inspectProfile(provider, inspect);
@@ -99,7 +148,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
     async function send({ job, runner, draft }: Dispatch) {
       if (signal.aborted) throw new CliFailure("cancelled");
       // 첫 두 요청은 함께 준비한다. 첫 실행을 시작한 뒤 두 번째 전송 직전에도 재확인한다.
-      if (modelCalls === 1) inspectPair(job.provider);
+      if (limit.total === 1) inspectPair(job.provider);
       for await (const event of runner.run(job, signal)) {
         const result = extract(event.summary, draft);
         events.push({ ...event, mode, seq: events.length + 1, summary: JSON.stringify(result) });
@@ -114,9 +163,25 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
     if (accounts) await accounts.verify();
     const writer = draft();
     const reviewer = verify();
-    const [first, second] = await Promise.allSettled([send(writer), send(reviewer)]);
+    const parallel = async (dispatch: Dispatch) => {
+      try { return await send(dispatch); }
+      catch (error) {
+        if (error instanceof Blocked ||
+            (error instanceof CliFailure && !["cancelled", "mismatch", "malformed"].includes(error.code))) {
+          interrupt(error);
+        }
+        throw error;
+      }
+    };
+    const [first, second] = await Promise.allSettled([parallel(writer), parallel(reviewer)]);
+    for (const request of [first, second]) {
+      if (request.status === "rejected" && request.reason instanceof CliFailure &&
+          request.reason.code === "cleanup") throw request.reason;
+    }
+    if (risk) throw risk;
     if (first.status === "rejected") throw first.reason;
     if (second.status === "rejected") throw second.reason;
+    const overlapMs = pair?.overlapMs();
     const review = await prepare("claude", "초안을 대조하고 정정하세요. " + JSON.stringify(first.value));
     if (accounts) await accounts.verify();
     const checked = await send(review());
@@ -124,14 +189,16 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
     if (accounts) await accounts.verify();
     const result = await send(revise());
     if (accounts) await accounts.verify();
-    return { mode, modelCalls, events, status: "completed", result };
+    return { mode, modelCalls: limit.total, events, status: "completed", result,
+      ...(overlapMs === undefined ? {} : { overlapMs }) };
   } catch (error) {
     const cause = error instanceof Blocked || error instanceof CliFailure ? error : new CliFailure("denied");
     const status = cause.code === "cancelled" ? "cancelled"
       : cause instanceof Blocked || ["denied", "account_changed", "account_unknown", "billing", "limit",
         "model_unavailable", "subscription_unknown"].includes(cause.code) ? "blocked" : "failed";
-    const prefix = cause instanceof Blocked ? (cause.provider === "codex" ? "Codex " : "Claude Code ") : "";
-    return { mode, modelCalls, events, status, code: cause.code, message: prefix + cause.message };
+    const source = cause instanceof Blocked ? cause.provider : cause.code === risk?.code ? riskSource : undefined;
+    const prefix = source === "codex" ? "Codex " : source === "claude" ? "Claude Code " : "";
+    return { mode, modelCalls: limit.total, events, status, code: cause.code, message: prefix + cause.message };
   } finally {
     accounts?.close();
   }
@@ -143,7 +210,12 @@ export function runMockTrial(driver: MockProcess, inspect: Inspect, signal = new
 }
 
 // 신뢰 경로와 점검 근거는 승인된 호스트에서만 주입한다. 명령행이나 환경 변수로 받지 않는다.
-export type VerifiedSetup = Readonly<{ trust: WindowsTrust; inspect: Inspect; usage: UsageCheck }>;
+export type VerifiedSetup = Readonly<{
+  trust: WindowsTrust;
+  inspect: Inspect;
+  usage: UsageCheck;
+  confirm: (ask: (question: string) => Promise<string>) => Promise<void>;
+}>;
 
 export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetup): Promise<Report> {
   const denied = (message: string): Report => ({
@@ -167,18 +239,36 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
       return profile;
     }, setup.usage);
     const identity = windowsSubscriptionDriver(trust);
-    const driver = windowsDriver(trust);
+    const pair = firstPairMonitor(inspect);
+    const launches = { codex: 0, claude: 0 };
+    const driver = windowsDriver(trust, {
+      ...pair.monitor,
+      started(provider) {
+        pair.monitor.started(provider);
+        console.log("[모델 프로세스 시작]", provider, ++launches[provider] + "/2");
+      },
+      exited(provider) {
+        pair.monitor.exited(provider);
+        console.log("[모델 프로세스 종료]", provider);
+      },
+    });
     const permission = await terminal.question(
       "두 구독의 계정·작업 공간과 Codex 모델 목록·한도·크레딧을 조회합니다. 공식 서비스와 통신할 수 있습니다. " +
       "모델 호출 없이 조회하려면 '계정 확인'을 입력하세요. ", { signal: controller.signal });
     if (permission !== "계정 확인") return denied("계정 상태 조회 동의가 없어 중단했습니다.");
+    await setup.confirm(question => terminal.question(question, { signal: controller.signal }));
     accounts = await bindAccounts(identity, inspect, controller.signal);
     const reply = await terminal.question(disclosure +
       "\n양쪽 자동 충전 꺼짐, Claude 모델 선택 가능·세션 및 주간 한도 남음·사용 크레딧 꺼짐이 모두 확인돼야 합니다." +
       "\n본인 구독·추가 과금 차단을 확인하고 이 시험 한 번에 동의하면 '예산 A 승인'을 입력하세요. ",
       { signal: controller.signal });
     if (reply !== "예산 A 승인") return denied("시험 승인이 없어 중단했습니다.");
-    return await exchange(driver, inspect, controller.signal, accounts);
+    const report = await exchange(driver, inspect, controller.signal, accounts, pair);
+    for (const event of report.events) {
+      // 검증된 인원·금액만 출력한다. CLI 원문과 계정 정보는 포함하지 않는다.
+      console.log("[검산 완료]", event.source, event.summary);
+    }
+    return report;
   } catch (error) {
     if (error instanceof CliFailure || error instanceof Blocked) return denied(error.message);
     return denied("대화형 승인을 확인할 수 없습니다.");

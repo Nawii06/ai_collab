@@ -39,6 +39,8 @@ export function isolatedEnv(provider: Provider, systemRoot: string, userProfile:
   return provider === "codex" ? { ...common, CODEX_HOME: path.join(userProfile, ".codex") } : {
     ...common,
     CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
+    CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(cwd, "claude-plugin-root"),
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
     CLAUDE_CODE_SAFE_MODE: "1",
     CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
     CLAUDE_CODE_FORK_SUBAGENT: "0",
@@ -63,10 +65,11 @@ export function isolatedEnv(provider: Provider, systemRoot: string, userProfile:
 
 // 로그인에서 파생된 브라우저의 데이터와 임시 파일은 장기 보관하는 사용자 전용 경로에 둔다.
 // 계정 대조나 모델 명령에는 이 경로를 전달하지 않는다.
-export function loginEnv(provider: Provider, systemRoot: string, profile: string) {
+export function loginEnv(provider: Provider, systemRoot: string, profile: string, workRoot: string) {
   const browser = path.join(profile, "login-browser");
-  const common = isolatedEnv(provider, systemRoot, profile, path.join(browser, "temp"));
-  return { ...common, LOCALAPPDATA: browser, APPDATA: browser };
+  const common = isolatedEnv(provider, systemRoot, profile, workRoot);
+  const temp = path.join(browser, "temp");
+  return { ...common, LOCALAPPDATA: browser, APPDATA: browser, TEMP: temp, TMP: temp };
 }
 
 // app-server에는 exec의 --ignore-user-config가 없다. 설정 파일의 내용이나
@@ -80,8 +83,9 @@ async function checkSettings(provider: Provider, profile: string, systemRoot: st
     path.join(drive, "ProgramData", "OpenAI", "Codex", "requirements.toml"),
     path.join(drive, "ProgramData", "OpenAI", "Codex", "managed_config.toml"),
   ] : [
-    ...["settings.json", "settings.local.json", ".env", "CLAUDE.md", "rules", "plugins", "skills", "hooks", "agents"]
+    ...["settings.json", "settings.local.json", ".env", "CLAUDE.md", "AGENTS.md", "rules", "plugins", "skills", "hooks", "agents"]
       .map(f => path.join(home, f)),
+    path.join(profile, "AGENTS.md"), path.join(profile, "CLAUDE.md"),
     ...["managed-settings.json", "managed-settings.d", "managed-mcp.json", "CLAUDE.md"]
       .map(f => path.join(drive, "Program Files", "ClaudeCode", f)),
   ];
@@ -95,6 +99,31 @@ async function checkSettings(provider: Provider, profile: string, systemRoot: st
     }
     throw new CliFailure("denied");
   }
+}
+
+// 홈과 일회용 진단 경로만 검사한다. 로그인 도우미는 아직 다른 제공자의 홈이 없을 수 있다.
+export async function checkProfileLayout(trust: WindowsTrust, only?: Provider) {
+  await verifyPath(trust.workRoot);
+  for (const provider of ["codex", "claude"] as const) {
+    if (only !== undefined && provider !== only) continue;
+    const profile = trust.profiles[provider];
+    await verifyPath(profile);
+    await checkSettings(provider, profile, trust.systemRoot);
+    if (provider === "claude") await verifyPluginRoot(trust.workRoot);
+  }
+}
+
+async function verifyPluginRoot(cwd: string) {
+  const root = path.join(cwd, "claude-plugin-root");
+  try {
+    await fs.lstat(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new CliFailure("denied");
+  }
+  await verifyPath(root);
+  // 비어 있는 임시 루트만 허용한다. store나 마켓 자료가 생겨도 결과를 채택하지 않는다.
+  await checkContents(root, []);
 }
 
 async function verifyPath(target: string, file = false, original?: BigIntStats) {
@@ -246,10 +275,22 @@ function codexExchange(input: string, stdin: ChildProcessWithoutNullStreams["std
   };
 }
 
+// 입출력 원문과 경로를 넘기지 않는다. 첫 두 요청은 자식 프로세스 수명으로 중첩을 판단한다.
+export interface ModelMonitor {
+  beforeLaunch(provider: Provider): void;
+  started(provider: Provider): void;
+  exited(provider: Provider): void;
+}
+
 async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output, accountOnly: boolean,
-  subscription: boolean) {
+  subscription: boolean, monitor?: ModelMonitor) {
+  if (command.purpose === "model") monitor?.beforeLaunch(command.provider);
   if (signal.aborted) throw new CliFailure("cancelled");
   const child = childProcess.spawn(command.executable, command.args, options);
+  if (monitor && command.purpose === "model") {
+    child.once("spawn", () => monitor.started(command.provider));
+    child.once("exit", () => monitor.exited(command.provider));
+  }
   const exchange = accountOnly && command.provider === "codex" ? codexExchange(command.input, child.stdin, subscription) : null;
   let bytes = 0;
   const closed = new Promise<number | null>(resolve => child.once("close", resolve));
@@ -304,8 +345,8 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
   }
 }
 
-export function windowsDriver(settings?: WindowsTrust): ProcessDriver {
-  return driver(settings, false);
+export function windowsDriver(settings?: WindowsTrust, monitor?: ModelMonitor): ProcessDriver {
+  return driver(settings, false, false, monitor);
 }
 
 // 호출자가 전달한 본문이나 인수를 조회 명령으로 전달하지 않는다.
@@ -317,7 +358,7 @@ export function windowsSubscriptionDriver(settings?: WindowsTrust): ProcessDrive
   return driver(settings, true, true);
 }
 
-function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits = false): ProcessDriver {
+function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits = false, monitor?: ModelMonitor): ProcessDriver {
   const trust = settings && { ...settings, executables: { ...settings.executables }, profiles: { ...settings.profiles } };
   return {
     mode: "live",
@@ -375,8 +416,16 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
         const subscription = limits && provider === "codex";
         const queryArgs = subscription ? [...query.args, ...codexSubscriptionOptions()] : query.args;
         launching = true;
-        return await launch({ provider, purpose, executable, args: queryArgs, input: query.input },
-          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription);
+        const exit = await launch({ provider, purpose, executable, args: queryArgs, input: query.input },
+          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription, monitor);
+        if (provider === "claude") {
+          await verifyPath(workRoot, false, root);
+          await verifyPath(cwd, false, original);
+          await verifyPath(userProfile, false, profile);
+          await checkSettings(provider, userProfile, systemRoot);
+          await verifyPluginRoot(cwd);
+        }
+        return exit;
       } catch (error) {
         if (error instanceof CliFailure) throw error;
         throw new CliFailure(launching ? "process" : "denied");

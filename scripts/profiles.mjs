@@ -6,7 +6,7 @@ import { basename, dirname, join, parse } from "node:path";
 import { checkAccount } from "../dist/providers/account.js";
 import { checkedVersions, fixedModels, subscriptionLogin } from "../dist/providers/isolation.js";
 import { execute } from "../dist/providers/process.js";
-import { isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver } from "../dist/providers/windows.js";
+import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver } from "../dist/providers/windows.js";
 
 function requireSafe(ok) {
   if (!ok) throw Error("격리 확인 실패");
@@ -26,6 +26,7 @@ async function diagnose(action, provider, trust) {
   const home = trust.profiles[provider];
   folder(home, login);
   folder(join(home, provider === "codex" ? ".codex" : ".claude"), login);
+  await checkProfileLayout(trust, provider);
   const options = {
     cwd: trust.workRoot, shell: false,
     env: isolatedEnv(provider, trust.systemRoot, home, trust.workRoot),
@@ -35,17 +36,20 @@ async function diagnose(action, provider, trust) {
   });
   requireSafe(version.status === 0 && !version.stderr.trim() &&
     version.stdout.trim().split(/\s+/).includes(checkedVersions[provider]));
+  await checkProfileLayout(trust, provider);
   const status = await execute(windowsDriver(trust), { provider, executable, purpose: "auth", input: "" },
     AbortSignal.timeout(20000), { timeoutMs: 15000, bytes: 65536 });
   if (login && status.auth === "signed_out") {
     requireSafe(process.stdin.isTTY && process.stdout.isTTY);
     console.log(provider, "공식 구독 로그인 · API 키 또는 추가 결제를 선택하지 마세요.");
     // 브라우저는 로그인 명령보다 오래 실행될 수 있어 단기 작업 폴더를 공유하지 않는다.
-    const env = loginEnv(provider, trust.systemRoot, home);
+    const env = loginEnv(provider, trust.systemRoot, home, trust.workRoot);
     folder(env.LOCALAPPDATA, true);
     folder(env.TEMP, true);
+    await checkProfileLayout(trust, provider);
     const child = spawnSync(executable, subscriptionLogin(provider), { ...options, env, stdio: "inherit" });
     requireSafe(child.status === 0);
+    await checkProfileLayout(trust, provider);
     console.log(provider, "로그인 절차 종료 · 계정 대조는 따로 진행합니다.");
     return;
   }

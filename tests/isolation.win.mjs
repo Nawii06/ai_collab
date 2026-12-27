@@ -6,9 +6,9 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, w
 import { basename, dirname, join, parse } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { accountQuery } from "../dist/providers/account.js";
-import { checkedVersions, claudeModelOptions, codexSubscriptionOptions } from "../dist/providers/isolation.js";
+import { checkedVersions, claudeIsolation, claudeModelOptions, codexSubscriptionOptions } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
-import { isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
+import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
 import { parseAuth } from "../dist/providers/readiness.js";
 
 function check(ok) {
@@ -82,7 +82,7 @@ async function test(root, systemRoot, executables) {
     const version = diagnostic(["--version"]).trim().split(/\s+/);
     check(version.includes(checkedVersions[provider]));
     const codex = provider === "codex";
-    const browser = loginEnv(provider, systemRoot, profiles[provider]);
+    const browser = loginEnv(provider, systemRoot, profiles[provider], scratch);
     mkdirSync(browser.LOCALAPPDATA);
     mkdirSync(browser.TEMP);
     const login = diagnostic(codex ? ["login", "--help"] : ["auth", "login", "--help"], browser);
@@ -102,11 +102,28 @@ async function test(root, systemRoot, executables) {
       check(isDeepStrictEqual(probe, [
         "--model", "claude-opus-5-6", "--effort", "medium", "--max-turns", "1",
         "--permission-mode", "dontAsk", "--permission-prompts", "none", "--disallowedTools", "*", "--tools", "",
-        "--safe-mode", "--strict-mcp-config", "--setting-sources", "", "auth", "status", "--json",
+        ...claudeIsolation(), "auth", "status", "--json",
       ]));
       check(isDeepStrictEqual(args.slice(-flags.length), flags));
       check(JSON.parse(diagnostic(probe, env, 1)).loggedIn === false);
       console.log(provider, "--max-turns 1 포함 고정 인수 · 빈 프로필에서 상태 조회만 확인");
+      check(env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL === "1");
+      check(env.CLAUDE_CODE_PLUGIN_CACHE_DIR === join(scratch, "claude-plugin-root"));
+      const base = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
+      check(isDeepStrictEqual(claudeIsolation().slice(0, 4), base));
+      // 새 빈 홈에서만 내장 기능 목록을 대조한다. 새 버전이나 미확인 항목은 통과시키지 않는다.
+      const off = ["agents-md", "plugin-authoring", "verbs"];
+      const keep = ["flag-gate", "flag", "privacy"];
+      for (const session of [base, claudeIsolation(), base]) {
+        const entries = JSON.parse(diagnostic([...session, "plugin", "list", "--json"]));
+        check(Array.isArray(entries) && entries.length === off.length + keep.length);
+        for (const key of [...off, ...keep]) {
+          const entry = entries.find(row => row.id === "cc-plugin-" + key + "@builtin");
+          check(entry?.enabled === (session === base || keep.includes(key)));
+        }
+        await checkProfileLayout({ ...trust, workRoot: scratch }, "claude");
+      }
+      console.log(provider, "빈 홈 내장 플러그인 6개 대조 · 입력·작성·표시 확장 차단, 보호 기능 유지 · 영구 변경 없음");
     }
     args.forEach((arg, i) => {
       if (!codex && arg === "--max-turns") return;
