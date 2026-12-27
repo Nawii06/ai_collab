@@ -197,9 +197,50 @@ function checkClaudeEvent(row: Row): void {
   }
 }
 
+// T02-L은 고정된 비대화형 출력만 받는다. 위험 신호를 먼저 분류한 뒤
+// 알려지지 않은 사건도 보류한다. 내용 문자열이나 원문은 진단에 넣지 않는다.
+function checkTrialEvent(provider: Provider, row: Row) {
+  if (provider === "codex") {
+    if (row.subtype != null) throw CliFailure.unexpected("event_subtype");
+    if (row.type === "thread.started" || row.type === "turn.started" || row.type === "turn.completed") return;
+    if (row.type !== "item.started" && row.type !== "item.updated" && row.type !== "item.completed") {
+      throw CliFailure.unexpected("event_type");
+    }
+    const item = row.item;
+    if (!isRow(item) || (item.type !== "agent_message" && item.type !== "reasoning")) {
+      throw CliFailure.unexpected("item_type");
+    }
+    if (item.subtype != null) throw CliFailure.unexpected("item_subtype");
+    if (item.phase != null && item.phase !== "commentary" && item.phase !== "final_answer") {
+      throw CliFailure.unexpected("item_phase");
+    }
+    return;
+  }
+  if (row.type === "system" || row.type === "rate_limit_event" || row.type === "result") {
+    if (row.type === "system" && row.subtype === "init") return;
+    if (row.type === "rate_limit_event" && row.subtype == null) return;
+    if (row.type === "result" && row.subtype === "success") {
+      if (row.stop_reason != null && row.stop_reason !== "end_turn") throw CliFailure.unexpected("stop_reason");
+      return;
+    }
+    throw CliFailure.unexpected("event_subtype");
+  }
+  if (row.type !== "assistant") throw CliFailure.unexpected("event_type");
+  if (row.subtype != null) throw CliFailure.unexpected("event_subtype");
+  const message = row.message;
+  if (!isRow(message) || !Array.isArray(message.content)) throw CliFailure.unexpected("message");
+  if (message.stop_reason != null && message.stop_reason !== "end_turn") throw CliFailure.unexpected("stop_reason");
+  for (const block of message.content) {
+    if (!isRow(block) || (block.type !== "text" && block.type !== "thinking" && block.type !== "redacted_thinking")) {
+      throw CliFailure.unexpected("content_block");
+    }
+  }
+}
+
 /** 한 번의 실행 전용. 마지막 줄과 종료 코드까지 확인한 뒤에만 답을 공개한다. */
 export class CliStream {
   readonly #provider: Provider;
+  readonly #strict: boolean;
   readonly #decoder = new TextDecoder("utf-8", { fatal: true });
   #pending = "";
   #answer = "";
@@ -207,8 +248,9 @@ export class CliStream {
   #complete = false;
   #closed = false;
 
-  constructor(provider: Provider) {
+  constructor(provider: Provider, strict = false) {
     this.#provider = provider;
+    this.#strict = strict;
   }
 
   write(chunk: Uint8Array): void {
@@ -242,7 +284,10 @@ export class CliStream {
     } catch (error) {
       this.#closed = true;
       this.#pending = this.#answer = "";
-      throw error instanceof CliFailure ? error : new CliFailure("malformed");
+      if (error instanceof CliFailure) {
+        throw new CliFailure(error.code, error.signalKind, error.origin ?? "stdout");
+      }
+      throw new CliFailure("malformed", undefined, "stdout");
     }
   }
 
@@ -255,9 +300,10 @@ export class CliStream {
     checkEvent(this.#provider, row);
     if (this.#provider === "claude") checkClaudeEvent(row);
     if (this.#complete) throw new CliFailure("malformed");
-    // 알 수 없는 부가 사건은 결과에 반영하지 않는다.
+    // 구체적인 도구·과금·오류 분류를 우선한다. 검사 중 실패하면 답을 폐기한다.
     if (this.#provider === "codex") this.#codex(row);
     else this.#claude(row);
+    if (this.#strict) checkTrialEvent(this.#provider, row);
   }
 
   #codex(row: Row): void {

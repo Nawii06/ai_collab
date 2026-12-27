@@ -183,8 +183,9 @@ test("T02-B | 신뢰 설정 누락, 실행 경로·인수 변조, 상위 지침,
 test("T02-A | 합산 출력 초과 시 Windows 대역에서 트리 종료와 폴더 회수 후 원래 사유를 반환한다", async t => {
   const { state, child } = sandbox(t);
   state.start = () => {
-    child.stderr.write("1234");
+    // 미분류 진단을 먼저 보내면 합산 한도에 도달하기 전에 중단된다.
     child.stdout.write("5678");
+    child.stderr.write("1234");
   };
   await assert.rejects(execute(windowsDriver(trust), command, new AbortController().signal,
     { bytes: 7, timeoutMs: 1000 }), { code: "overflow" });

@@ -15,6 +15,8 @@ export type Output = (channel: "stdout" | "stderr", chunk: Uint8Array) => void;
 
 export interface ProcessDriver {
   readonly mode: Mode;
+  // 모의 시험에서도 실연동 중단 규칙을 적용할 수 있다. live에서는 항상 적용한다.
+  readonly strictModelOutput?: boolean;
   // 병렬 요청도 함께 멈출 수 있도록 원문 없이 첫 위험을 즉시 알린다.
   onRisk?(failure: CliFailure, provider: Provider): void;
   // 취소해도 해당 실행기의 정리가 끝난 뒤에만 반환한다.
@@ -41,7 +43,7 @@ type Response = { purpose: "auth"; auth: AuthState } | { purpose: "model"; text:
 // 같은 조각에 여러 신호가 있을 때에도 먼저 나온 사유로 분류한다.
 function checkRisk(stderr: string) {
   const first = /(billing|credits?|payment.required|결제|과금|크레딧)|(rate.limit|quota|usage.limit|\b429\b|한도)|(unauthorized|authentication.failed|expired|not logged in|\b401\b|만료)/i.exec(stderr);
-  if (first) throw new CliFailure(first[1] ? "billing" : first[2] ? "limit" : "expired");
+  if (first) throw new CliFailure(first[1] ? "billing" : first[2] ? "limit" : "expired", undefined, "stderr");
 }
 
 function checkDiagnostics(stderr: string) {
@@ -49,7 +51,7 @@ function checkDiagnostics(stderr: string) {
   // 정상 종료 코드와 결과가 있어도 미분류 진단은 성공의 근거로 삼지 않는다.
   if (/error|fatal|fail|api[ _-]?key|오류|실패/i.test(stderr) ||
       stderr.split(/\r?\n/).some(line => line.trim() && !/^\s*(info|debug):/i.test(line))) {
-    throw new CliFailure("provider_error");
+    throw new CliFailure("provider_error", undefined, "stderr");
   }
 }
 
@@ -71,7 +73,8 @@ export async function execute(
   }
   const { provider, purpose } = request;
   const command = { ...request, args: cliArgs(provider, purpose) };
-  const stream = new CliStream(provider);
+  const strict = purpose === "model" && (driver.mode === "live" || driver.strictModelOutput === true);
+  const stream = new CliStream(provider, strict);
   const controller = new AbortController();
   const stderr: Buffer[] = [];
   const authOutput: Buffer[] = [];
@@ -80,12 +83,25 @@ export async function execute(
   let bytes = 0;
   let closed = false;
   let failure: CliFailure | undefined;
+  function checkModelDiagnostic(chunk?: Uint8Array) {
+    let text: string;
+    try { text = diagnosticDecoder.decode(chunk, { stream: chunk !== undefined }); }
+    catch { throw new CliFailure("malformed", undefined, "stderr"); }
+    const part = tail + text;
+    checkRisk(part);
+    if (strict) {
+      if (part.trim()) throw CliFailure.unexpected("stderr");
+      return;
+    }
+    // 모의 진단에서만 분할된 위험 문구의 앞부분을 대조한다.
+    tail = part.slice(-64);
+  }
   function stop(error: CliFailure) {
     if (failure || closed) return;
     failure = error;
     controller.abort();
-    if (purpose === "model" && isRisk(error)) {
-      try { driver.onRisk?.(new CliFailure(error.code, error.signalKind), provider); }
+    if (purpose === "model" && (isRisk(error) || (strict && error.code !== "cancelled"))) {
+      try { driver.onRisk?.(new CliFailure(error.code, error.signalKind, error.origin), provider); }
       catch { /* 알림 실패가 최초 실행 오류를 덮지 않게 한다. */ }
     }
   }
@@ -98,12 +114,8 @@ export async function execute(
     if (bytes > cap.bytes) return stop(new CliFailure("overflow"));
     try {
       if (channel === "stderr") {
-        if (purpose === "model") {
-          // UTF-8 미완성 바이트는 디코더가 보관한다. 위험 문구보다 긴 끝부분만 다시 확인한다.
-          const part = tail + diagnosticDecoder.decode(chunk, { stream: true });
-          checkRisk(part);
-          tail = part.slice(-64);
-        }
+        if (purpose === "model") checkModelDiagnostic(chunk);
+        if (strict) return; // 실연동 모델의 표준 오류는 검사 후 누적하지 않는다.
         stderr.push(Buffer.from(chunk));
       }
       else if (purpose === "auth") authOutput.push(Buffer.from(chunk));
@@ -116,6 +128,10 @@ export async function execute(
   try {
     const exitCode = await driver.run(command, controller.signal, output);
     if (failure) throw failure;
+    if (strict) {
+      checkModelDiagnostic(); // 개행이나 마지막 UTF-8 바이트가 빠진 경우도 검사한다.
+      return { purpose: "model", text: stream.finish(exitCode) };
+    }
     const decode = (chunks: Buffer[]) => {
       const bytes = Buffer.concat(chunks);
       try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }

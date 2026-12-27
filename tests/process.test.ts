@@ -132,6 +132,113 @@ for (const provider of ["codex", "claude"] as const) {
 
 const sample = { provider: "codex", executable: ready("codex").executable!, purpose: "model", input: "합성 요청" } as const;
 
+test("T02-B | 실연동 정책 대역은 미확인 사건·진단·손상 신호에서 상대 중단을 즉시 요청한다", async () => {
+  for (const [provider, channel, line, expected, origin] of [
+    ["codex", "stdout", '{"type":"future.notice","detail":"비공개"}', "unexpected", "event_type"],
+    ["codex", "stdout", '{"type":"thread.started","subtype":"future"}', "unexpected", "event_subtype"],
+    ["codex", "stdout", '{"type":"item.started","item":{"type":"future_action"}}', "unexpected", "item_type"],
+    ["codex", "stdout", '{"type":"item.updated","item":{"type":"reasoning","subtype":"future"}}', "unexpected", "item_subtype"],
+    ["codex", "stdout", '{"type":"item.completed","item":{"type":"agent_message","phase":"future"}}', "unexpected", "item_phase"],
+    ["codex", "stdout", '{"type":"item.started","item":{"type":"web_search"}}', "tool", "stdout"],
+    ["claude", "stdout", '{"type":"system","subtype":"future_event"}', "unexpected", "event_subtype"],
+    ["claude", "stdout", '{"type":"assistant","message":{"content":[{"type":"future"}]}}', "unexpected", "content_block"],
+    ["claude", "stdout", '{"type":"assistant","message":{}}', "unexpected", "message"],
+    ["claude", "stdout", '{"type":"assistant","message":{"content":[],"stop_reason":"future"}}', "unexpected", "stop_reason"],
+    ["claude", "stdout", '{"type":"system","subtype":"init","tools":["비공개"]}', "tool", "stdout"],
+    ["codex", "stderr", "비공개", "unexpected", "stderr"],
+    ["claude", "stderr", "billing", "billing", "stderr"],
+    ["claude", "stdout", "{", "malformed", "stdout"],
+  ] as const) {
+    const risks: CliFailure[] = [];
+    let immediate = false;
+    const driver: ProcessDriver = {
+      mode: "live", strictModelOutput: false, // 모의 옵션으로 실연동 차단을 해제할 수 없다.
+      onRisk(error) { risks.push(error); },
+      async run(_, signal, receive) {
+        receive(channel, Buffer.from(line + "\n"));
+        immediate = signal.aborted && risks.length === 1;
+        receive("stdout", Buffer.from('{"type":"result","subtype":"success","is_error":false,"result":"늦은 응답"}\n'));
+        return 0;
+      },
+    };
+    await assert.rejects(execute(driver, { ...sample, provider }, new AbortController().signal), error => {
+      assert.ok(error instanceof CliFailure);
+      assert.equal(error.code, expected);
+      assert.equal(error.origin, origin);
+      assert.equal(error.message, risks[0]?.message);
+      assert.match(error.message, channel === "stderr" ? /표준 오류/ : /표준 출력/);
+      return true;
+    });
+    assert.ok(immediate);
+    assert.deepEqual(risks.map(e => [e.code, e.origin]), [[expected, origin]]);
+    assert.doesNotMatch(JSON.stringify(risks) + risks[0]?.message, /비공개|늦은 응답|future|web_search/);
+  }
+});
+
+test("T02-B | 분할된 표준 오류와 개행 없는 마지막 사건도 최초 검사 위치만 알린다", async () => {
+  for (const [channel, input, code, origin, firstStopByte] of [
+    ["stderr", Buffer.from(" \r\n비공개"), "unexpected", "stderr", 6],
+    // 결제 문구가 완성되기 전이라도 비공백 첫 바이트에서 즉시 중단한다.
+    ["stderr", Buffer.from("billing"), "unexpected", "stderr", 1],
+    ["stdout", Buffer.from('{"type":"비공개"}'), "unexpected", "event_type", undefined],
+    ["stderr", Buffer.of(0xea, 0xb0), "malformed", "stderr", undefined],
+    ["stdout", Buffer.of(0xea, 0xb0), "malformed", "stdout", undefined],
+  ] as const) {
+    const risks: CliFailure[] = [];
+    let stoppedAt: number | undefined;
+    const driver: ProcessDriver = {
+      mode: "live",
+      onRisk(error) { risks.push(error); throw Error("합성 예외 원문"); },
+      async run(_, signal, receive) {
+        for (const [index, byte] of input.entries()) {
+          receive(channel, Buffer.of(byte));
+          if (signal.aborted) stoppedAt ??= index + 1;
+        }
+        if (signal.aborted) receive("stdout", Buffer.from('{"type":"billing"}\n'));
+        return 0;
+      },
+    };
+    await assert.rejects(execute(driver, sample, new AbortController().signal), { code, origin });
+    assert.equal(stoppedAt, firstStopByte);
+    assert.deepEqual(risks.map(e => [e.code, e.origin]), [[code, origin]]);
+    assert.doesNotMatch(JSON.stringify(risks) + risks[0]?.message, /비공개|합성 예외/);
+  }
+});
+
+test("T02-B | 외부 문자열이나 객체를 진단 분류로 사용할 수 없다", () => {
+  for (const value of ["비공개", "__proto__", "constructor", "toString", ["stderr", "비공개"],
+    { toString: () => "stderr", raw: "비공개" }]) {
+    const failure = new CliFailure("tool", value as never, value as never);
+    assert.equal(failure.signalKind, undefined);
+    assert.equal(failure.origin, undefined);
+    assert.equal(new CliFailure(value as never).code, "process");
+    assert.doesNotMatch(failure.message + JSON.stringify(failure), /비공개|__proto__|constructor|toString/);
+  }
+});
+
+test("T02-B | 실연동 정책 대역에서 정상적인 초기화·추론·본문·완료를 수락한다", async () => {
+  const events = {
+    codex: [{ type: "thread.started" }, { type: "turn.started" }, { type: "item.started", item: { type: "reasoning" } },
+      { type: "item.completed", item: { type: "agent_message", text: "합성" } }, { type: "turn.completed" }],
+    claude: [{ type: "system", subtype: "init", tools: [], plugins: [] },
+      { type: "rate_limit_event", rate_limit_info: { status: "allowed" } },
+      { type: "assistant", message: { content: [{ type: "thinking" }, { type: "text", text: "합성" }] } },
+      { type: "result", subtype: "success", stop_reason: "end_turn", is_error: false, result: "합성" }],
+  };
+  for (const provider of ["codex", "claude"] as const) {
+    const driver: ProcessDriver = {
+      mode: "live",
+      async run(_, _signal, receive) {
+        receive("stderr", Buffer.from(" \r\n"));
+        for (const event of events[provider]) receive("stdout", Buffer.from(JSON.stringify(event) + "\n"));
+        return 0;
+      },
+    };
+    assert.deepEqual(await execute(driver, { ...sample, provider }, new AbortController().signal),
+      { purpose: "model", text: "합성" });
+  }
+});
+
 test("T02-B | 모델 표준 오류가 한 바이트씩 들어와도 위험을 확인한 즉시 중단하고 최초 원인만 알린다", async () => {
   for (const [text, code] of [
     ["추가 결제", "billing"], ["사용 크레딧", "billing"], ["credit", "billing"],

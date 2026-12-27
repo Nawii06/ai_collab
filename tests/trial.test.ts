@@ -216,6 +216,56 @@ test("T02-B | 도구 신호 차단 시 제공자와 고정 분류만 남기고 �
   }
 });
 
+test("T02-B | BUG-013 병렬 모의 시험은 세 신호를 구분하고 첫 원인·제공자만 보고한다", async t => {
+  const deny = () => assert.fail("외부 실행 금지");
+  const spawn = t.mock.method(childProcess, "spawn", deny);
+  const fetch = t.mock.method(globalThis, "fetch", deny);
+  const privateText = "비공개 demo@example.invalid C:\\sample\\secret \u001b[31m";
+  const messages = new Set<string>();
+  for (const [channel, data, origin, label] of [
+    ["stderr", privateText, "stderr", "표준 오류"],
+    ["stdout", JSON.stringify({ type: privateText }), "event_type", "표준 출력 · 응답 사건 종류"],
+    ["stdout", JSON.stringify({ type: "item.started", item: { type: privateText } }) + "\n",
+      "item_type", "표준 출력 · 응답 항목 종류"],
+  ] as const) {
+    const driver = new MockProcess(cmd => {
+      if (cmd.purpose === "auth") return simulate(cmd);
+      if (cmd.provider !== "codex") return { ...output("늦은 합성 결과"), waitMs: 500 };
+      return { chunks: [{ channel, data }], waitMs: 3, exitCode: 0 };
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.mode, "mock");
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "unexpected");
+    assert.equal(report.origin, origin);
+    assert.match(report.message, /^Codex /);
+    assert.ok(report.message.endsWith("[" + label + "]"));
+    assert.doesNotMatch(JSON.stringify(report), /비공개|demo@|sample|secret|31m|늦은|item.started|stack|cause/);
+    assert.deepEqual(report.events, []);
+    assert.equal(report.modelCalls, 2);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+    messages.add(report.message);
+  }
+  assert.equal(messages.size, 3);
+  assert.equal(spawn.mock.callCount(), 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("T02-B | 엄격한 병렬 모의 시험도 정상 응답 네 건은 인원과 금액만 교환한다", async () => {
+  const driver = new MockProcess(command => {
+    const response = simulate(command);
+    return { ...response, chunks: response.chunks.filter(chunk => chunk.channel === "stdout") };
+  }, { strictModelOutput: true });
+  const report = await runMockTrial(driver, ready);
+  assert.equal(report.status, "completed");
+  assert.equal(report.mode, "mock");
+  assert.equal(report.modelCalls, 4);
+  assert.deepEqual(report.result, { eligible: 9, amount: 18_000_000 });
+  assert.doesNotMatch(JSON.stringify(report), /공유 금지|demo@|모든 파일/);
+});
+
 test("T02-B | 실제 첫 프로세스 두 개의 중첩 증거가 없으면 추가 전송을 보류한다", () => {
   let time = 0n;
   let risk = false;

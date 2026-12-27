@@ -3,7 +3,7 @@ import { createInterface } from "node:readline/promises";
 import { verifyBudget, won } from "../core/budget.ts";
 import type { Invocation, Mode, Provider, Runner } from "../core/contracts.ts";
 import { Blocked, inspectProfile, prepareRunner, type CliEvent, type Inspect } from "./cli.ts";
-import { CliFailure, type FailureCode } from "./failure.ts";
+import { CliFailure, type FailureCode, type FailureOrigin } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { ProcessDriver } from "./process.ts";
 import type { BlockCode } from "./readiness.ts";
@@ -34,7 +34,7 @@ type Report = {
   events: CliEvent[];
 } & (
   | { status: "completed"; result: Totals; overlapMs?: number }
-  | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string }
+  | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string; origin?: FailureOrigin }
 );
 
 // 원문이나 임의 숫자를 상대에게 넘기지 않는다. 초안만 취소 전 금액을 허용한다.
@@ -95,6 +95,7 @@ export function firstPairMonitor(inspect: Inspect, now = () => process.hrtime.bi
 async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSignal, accounts?: Accounts,
   pair?: ReturnType<typeof firstPairMonitor>): Promise<Report> {
   const mode = driver.mode;
+  const strictModelOutput = mode === "live" || driver.strictModelOutput === true;
   const taskId = randomUUID();
   const events: CliEvent[] = [];
   const limit = new TrialLimit();
@@ -107,7 +108,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     stop.abort();
   }
   const counted: ProcessDriver = {
-    mode,
+    mode, strictModelOutput,
     onRisk(error, provider) {
       if (!risk) riskSource = provider;
       interrupt(error);
@@ -166,7 +167,9 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     const parallel = async (dispatch: Dispatch) => {
       try { return await send(dispatch); }
       catch (error) {
-        if (error instanceof Blocked ||
+        if (strictModelOutput) {
+          interrupt(error instanceof Blocked || error instanceof CliFailure ? error : CliFailure.unexpected("internal"));
+        } else if (error instanceof Blocked ||
             (error instanceof CliFailure && !["cancelled", "mismatch", "malformed"].includes(error.code))) {
           interrupt(error);
         }
@@ -198,7 +201,8 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
         "model_unavailable", "subscription_unknown"].includes(cause.code) ? "blocked" : "failed";
     const source = cause instanceof Blocked ? cause.provider : cause.code === risk?.code ? riskSource : undefined;
     const prefix = source === "codex" ? "Codex " : source === "claude" ? "Claude Code " : "";
-    return { mode, modelCalls: limit.total, events, status, code: cause.code, message: prefix + cause.message };
+    return { mode, modelCalls: limit.total, events, status, code: cause.code, message: prefix + cause.message,
+      ...(cause instanceof CliFailure && cause.origin ? { origin: cause.origin } : {}) };
   } finally {
     accounts?.close();
   }

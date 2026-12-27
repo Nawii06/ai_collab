@@ -13,6 +13,7 @@ const messages = {
   account_unknown: "구독 계정과 작업 공간을 확인할 수 없어 승인을 무효화했습니다.",
   account_changed: "계정, 구독 또는 작업 공간이 바뀌어 승인이 만료됐습니다. 다시 확인하세요.",
   tool: "도구 또는 위임 관련 제어 신호를 감지했습니다.",
+  unexpected: "예상하지 못한 CLI 제어 신호 또는 진단이 있어 중단했습니다.",
   timeout: "실행 제한 시간을 초과했습니다.",
   overflow: "표준 출력과 표준 오류의 합계가 제한을 초과했습니다.",
   cancelled: "실행을 취소했습니다.",
@@ -31,15 +32,41 @@ const toolSignals = {
 } as const;
 type ToolSignal = keyof typeof toolSignals;
 
+// 고정된 검사 위치만 노출한다. CLI가 보낸 이름·값·본문은 받지 않는다.
+const origins = {
+  stderr: "표준 오류",
+  stdout: "표준 출력",
+  event_type: "표준 출력 · 응답 사건 종류",
+  event_subtype: "표준 출력 · 응답 사건 하위 종류",
+  item_type: "표준 출력 · 응답 항목 종류",
+  item_subtype: "표준 출력 · 응답 항목 하위 종류",
+  item_phase: "표준 출력 · 응답 항목 단계",
+  message: "표준 출력 · 메시지 구조",
+  content_block: "표준 출력 · 본문 블록 종류",
+  stop_reason: "표준 출력 · 종료 사유",
+  internal: "실행기 내부",
+} as const;
+export type FailureOrigin = keyof typeof origins;
+
 // 공급자 출력, 경로, 예외 원문은 호출자에게 전달하지 않는다.
 export class CliFailure extends Error {
   readonly code: FailureCode;
   readonly signalKind: ToolSignal | undefined;
+  readonly origin: FailureOrigin | undefined;
 
-  constructor(code: FailureCode, kind?: ToolSignal) {
-    const signalKind = code === "tool" && kind && Object.hasOwn(toolSignals, kind) ? kind : undefined;
-    super(messages[code] + (signalKind ? " (" + toolSignals[signalKind] + ")" : ""));
-    this.code = code;
+  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin) {
+    const safeCode = typeof code === "string" && Object.hasOwn(messages, code) ? code : "process";
+    const signalKind = safeCode === "tool" && typeof kind === "string" && Object.hasOwn(toolSignals, kind)
+      ? kind : undefined;
+    const source = typeof origin === "string" && Object.hasOwn(origins, origin) ? origin : undefined;
+    super(messages[safeCode] + (signalKind ? " (" + toolSignals[signalKind] + ")" : "") +
+      (source ? " [" + origins[source] + "]" : ""));
+    this.code = safeCode;
     this.signalKind = signalKind;
+    this.origin = source;
+  }
+
+  static unexpected(origin: FailureOrigin) {
+    return new CliFailure("unexpected", undefined, origin);
   }
 }

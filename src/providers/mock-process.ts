@@ -10,14 +10,16 @@ export type Script = Readonly<{
 // 지연·실패·중단을 포함해 프로세스 경계만 대체한다. 요청 본문은 기록하지 않는다.
 export class MockProcess implements ProcessDriver {
   readonly mode = "mock";
+  readonly strictModelOutput: boolean;
   readonly #respond: (command: Command) => Script;
   active = 0;
   peak = 0;
   authChecks = 0;
   modelCalls = 0;
 
-  constructor(respond: (command: Command) => Script) {
+  constructor(respond: (command: Command) => Script, options?: { strictModelOutput: true }) {
     this.#respond = respond;
+    this.strictModelOutput = options?.strictModelOutput === true;
   }
 
   async run(command: Command, signal: AbortSignal, output: Output): Promise<number | null> {
