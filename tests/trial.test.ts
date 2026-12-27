@@ -113,6 +113,52 @@ test("T02-B | 초안 후 인증이나 비용 조건이 바뀌면 완료분을 �
   }
 });
 
+for (const completed of [2, 3]) {
+  const peer = completed === 2 ? "codex" : "claude";
+  const name = peer === "codex" ? "Codex" : "Claude Code";
+  for (const timing of ["전", "후"] as const) {
+    test(`T02-B | ${completed + 1}번째 요청 인증 ${timing} 상대 ${name} 조건이 바뀌면 완료분만 보존한다`, async () => {
+      const problems: [Partial<Profile>, BlockCode | "denied"][] = [
+        [{ billing: "possible" }, "billing"],
+        [{ billing: "unknown" }, "unknown_billing"],
+        [{ quota: "exhausted" }, "limit"],
+        [{ quota: "unknown" }, "unknown_quota"],
+        [{ hooksDisabled: false }, "unsafe_hooks"],
+        [{ version: "2.0.0" }, "denied"],
+      ];
+      for (const [change, code] of problems) {
+        const driver = new MockProcess(simulate);
+        const authChecks = completed + (timing === "전" ? 0 : 1);
+        const report = await runMockTrial(driver, provider =>
+          provider === peer && driver.authChecks >= authChecks && driver.modelCalls >= completed
+            ? { ...ready(provider), ...change } : ready(provider));
+        assert.equal(report.status, "blocked");
+        assert.equal(report.code, code);
+        if (code !== "denied") assert.equal(report.message, name + " " + blockMessages[code]);
+        assert.equal(report.modelCalls, completed);
+        assert.equal(driver.modelCalls, completed);
+        assert.equal(driver.authChecks, authChecks);
+        assert.deepEqual(report.events.map(e => e.source), ["codex", "claude", "claude"].slice(0, completed));
+        assert.equal(driver.active, 0);
+      }
+    });
+  }
+}
+
+test("T02-B | 첫 병렬 요청 시작 직후 한쪽 추가 과금이 가능해지면 아직 시작하지 않은 요청을 막는다", async () => {
+  for (const peer of ["codex", "claude"]) {
+    const driver = new MockProcess(simulate);
+    const report = await runMockTrial(driver, provider =>
+      provider === peer && driver.modelCalls >= 1 ? { ...ready(provider), billing: "possible" } : ready(provider));
+    assert.equal(report.status, "blocked");
+    assert.equal(report.code, "billing");
+    assert.equal(report.modelCalls, 1);
+    assert.equal(driver.modelCalls, 1);
+    assert.deepEqual(report.events.map(e => e.source), ["codex"]);
+    assert.equal(driver.active, 0);
+  }
+});
+
 test("T02-A | 손상된 초안은 전달하지 않고 상대의 독립 검산만 남긴다", async () => {
   const driver = new MockProcess(cmd => cmd.provider === "codex" && cmd.purpose === "model"
     ? response("codex", "허용되지 않은 응답") : simulate(cmd));

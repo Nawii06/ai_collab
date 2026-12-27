@@ -73,16 +73,25 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, signal: AbortSi
       }
       return current;
     };
+    // 한쪽이라도 조건이 바뀌면 상대에게 넘기는 단계도 보류한다.
+    // 프로필 검사만 반복하고 인증 명령은 해당 요청 대상에만 실행한다.
+    const inspectPair: Inspect = provider => {
+      const current = recheck(provider);
+      recheck(provider === "codex" ? "claude" : "codex");
+      return current;
+    };
     async function prepare(provider: Provider, prompt: string, draft = false) {
       const job: Invocation = {
         provider, taskId, attemptId: randomUUID(), input: [input, prompt, format].join(" "),
         role: provider === "codex" ? "writer" : "reviewer",
       };
-      const activate = await prepareRunner(counted, recheck, job, signal);
+      const activate = await prepareRunner(counted, inspectPair, job, signal);
       return () => ({ job, runner: activate(), draft });
     }
     async function send({ job, runner, draft }: Dispatch) {
       if (signal.aborted) throw new CliFailure("cancelled");
+      // 첫 두 요청은 함께 준비한다. 첫 실행을 시작한 뒤 두 번째 전송 직전에도 재확인한다.
+      if (modelCalls === 1) inspectPair(job.provider);
       for await (const event of runner.run(job, signal)) {
         const result = extract(event.summary, draft);
         events.push({ ...event, mode, seq: events.length + 1, summary: JSON.stringify(result) });
