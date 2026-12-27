@@ -30,6 +30,27 @@ async function until(room: Session, status: Status) {
   assert.fail(`${status} 상태에 이르지 못했습니다.`);
 }
 
+test("T04-A | 작성 권한이 없으면 동의 전 0건이고 재배정 동의를 한 번만 소비한다", async t => {
+  const { room } = setup(t);
+  const calls = t.mock.method(MockProcess.prototype, "run");
+  for (const assignment of ["auto", "manual"] as const) {
+    const startCount = calls.mock.callCount();
+    const blocked = room.create(input({ assignment, scenario: "permission", writer: "claude" })).current!;
+    assert.equal(blocked.pending, "role");
+    assert.equal(blocked.task.writer, assignment === "auto" ? "codex" : "claude");
+    assert.throws(() => room.resolve({ ...blocked, approved: true }));
+    await delay(10);
+    assert.equal(calls.mock.callCount(), startCount);
+    const choice = { ...blocked, choice: "reassign" } as const;
+    const active = room.choose(choice).current!;
+    assert.equal(active.task.writer, blocked.task.reviewer);
+    assert.throws(() => room.choose(choice));
+    const completed = await until(room, "completed");
+    assert.equal(completed.task.writer, active.task.writer);
+    assert.equal(calls.mock.callCount(), startCount + 4);
+  }
+});
+
 test("T03-A | 모의 두 실행기의 단계와 공동조율에서 합성 예산 A의 검산 결과를 확인한다", async t => {
   const { room, updates } = setup(t);
   const request = input({ writer: "claude", request: "이 문구와 수치 333은 공유하지 않음" });
@@ -47,7 +68,15 @@ test("T03-A | 모의 두 실행기의 단계와 공동조율에서 합성 예산
   assert.equal(work.providers.claude.status, "completed");
   assert.ok(updates.some(({ current }) =>
     current?.providers.codex.status === "completed" && current.providers.claude.status === "running"));
-  assert.deepEqual(work.events.map(e => e.kind), ["status", "evidence", "proposal", "objection", "decision", "result"]);
+  assert.deepEqual(work.events.map(e => e.kind), [
+    "status", "status", "status", "evidence", "proposal", "evidence",
+    "status", "objection", "status", "proposal", "decision", "result",
+  ]);
+  assert.deepEqual(work.turns.map(t => [t.provider, t.phase]), [
+    ["codex", "initial"], ["claude", "initial"], ["claude", "challenge"], ["codex", "revision"],
+  ]);
+  assert.equal(work.calls, 4);
+  assert.equal(work.rounds, 1);
   assert.match(work.events.find(e => e.kind === "proposal")!.summary, /10명.*20,000,000원/);
   assert.match(work.events.at(-1)!.summary, /지급 대상 9명, 지급 예정액 18,000,000원/);
   assert.ok(work.events.every(e => !e.summary.includes(request.request)));
@@ -145,9 +174,14 @@ test("T03-B | 실패한 검토자만 새 시도로 재실행하고 초안과 오
   assert.equal(retried.error, undefined);
   assert.throws(() => room.cancel(failed));
   const done = await until(room, "completed");
-  assert.deepEqual(done.providers.claude, failed.providers.claude);
+  assert.deepEqual(done.providers.claude, { ...failed.providers.claude, stage: "수정 완료" });
+  assert.deepEqual(done.turns[0], failed.turns[0]);
   assert.deepEqual(done.events.slice(0, failed.events.length), failed.events);
-  assert.deepEqual(calls.mock.calls.map(c => c.arguments[0].provider), ["claude", "codex", "codex"]);
+  assert.deepEqual(calls.mock.calls.map(c => [c.arguments[0].provider, JSON.parse(c.arguments[0].input).phase]), [
+    ["claude", "initial"], ["codex", "initial"], ["codex", "initial"],
+    ["codex", "challenge"], ["claude", "revision"],
+  ]);
+  assert.equal(done.calls, 5);
   assert.equal(done.events.find(e => e.kind === "error")!.attemptId, failed.providers.codex.attemptId);
   assert.equal(done.events.find(e => e.kind === "objection")!.attemptId, done.providers.codex.attemptId);
 });
@@ -173,7 +207,8 @@ test("T03-B | 인증 필요는 승인 대상이 아니며 거절·중복 승인�
   room.resolve({ ...second, approved: true });
   assert.throws(() => room.resolve({ ...second, approved: true }));
   await until(room, "completed");
-  assert.equal(calls.mock.callCount(), 2);
+  assert.equal(calls.mock.callCount(), 4);
+  assert.equal(room.snapshot().current?.calls, 4);
 });
 
 test("T03-B | 잘못된 입력과 상태 변조를 거부하고 창을 닫으면 예약된 전환을 중지한다", async t => {
@@ -181,7 +216,7 @@ test("T03-B | 잘못된 입력과 상태 변조를 거부하고 창을 닫으면
   assert.throws(() => room.create(input({ request: "  " })));
   assert.throws(() => room.create(input({ requestId: "잘못된 값" })));
   assert.throws(() => room.create(input({ request: "가".repeat(2001) })));
-  assert.deepEqual(room.snapshot(), { current: null, revision: 0 });
+  assert.deepEqual(room.snapshot(), { current: null, revision: 0, projectId: "project-a", history: [] });
   const first = room.create(input()).current!;
   first.providers.codex.status = "failed";
   assert.equal(room.snapshot().current?.providers.codex.status, "running");

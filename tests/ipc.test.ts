@@ -21,7 +21,7 @@ function harness() {
   const frame = { url: page, parent: null, detached: false };
   const owner = { mainFrame: frame, getURL: () => page, isDestroyed: () => false };
   const source = { sender: owner, senderFrame: frame };
-  const snapshot: Snapshot = { revision: 0, current: null };
+  const snapshot: Snapshot = { revision: 0, current: null, projectId: "project-a", history: [] };
   const calls: string[] = [];
   const record = (method: string) => () => {
     calls.push(method);
@@ -30,6 +30,7 @@ function harness() {
   const actions = {
     create: record("create"), pause: record("pause"), resume: record("resume"), cancel: record("cancel"),
     retry: record("retry"), resolve: record("resolve"), snapshot: record("snapshot"),
+    choose: record("choose"), changeFormat: record("format"), selectProject: record("project"),
   };
   return { source, owner, frame, snapshot, calls, actions };
 }
@@ -76,6 +77,11 @@ test("T03-C | 허용되지 않은 채널, 잘못된 형식과 초과 입력을 �
   assert.throws(() => invoke("room:retryTask", { ...ref, provider: "codex" }));
   assert.throws(() => invoke("room:resolveApproval", { ...ref, approved: "false" }));
   assert.throws(() => invoke("room:resolveApproval", ref));
+  assert.throws(() => invoke("room:selectProject", "../project-b"));
+  assert.throws(() => invoke("room:choose", { ...ref, choice: "approve" }));
+  assert.throws(() => invoke("room:changeFormat", { ...ref, format: "send" }));
+  assert.throws(() => invoke("room:createTask", { ...input, subject: "live" }));
+  assert.throws(() => invoke("room:createTask", { ...input, projectId: "external" }));
   assert.equal(calls.length, 0);
   invoke("room:createTask", { ...input, request: "가".repeat(2000) });
   assert.deepEqual(calls, ["create"]);
@@ -132,9 +138,12 @@ test("T03-C | preload는 목적별 함수만 노출하고 이벤트 객체를 �
   await room.cancelTask(ref);
   await room.retryTask(ref);
   await room.resolveApproval({ ...ref, approved: false });
+  await room.choose({ ...ref, choice: "verified" });
+  await room.changeFormat({ ...ref, format: "detail" });
+  await room.selectProject("project-b");
   assert.equal(await room.getSnapshot(), snapshot);
   assert.deepEqual(sent, commands);
-  assert.deepEqual(calls, ["create", "pause", "resume", "cancel", "retry", "resolve", "snapshot"]);
+  assert.deepEqual(calls, ["create", "pause", "resume", "cancel", "retry", "resolve", "choose", "format", "project", "snapshot"]);
 
   const delivered: unknown[][] = [];
   const stop = room.onEvent((...args) => delivered.push(args));

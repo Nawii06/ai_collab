@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { launch } from "./electron.mjs";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -18,11 +18,6 @@ if (test && scale) {
   args.push(scale);
 }
 
-// 편집기의 Node 실행 모드나 개발용 옵션, 계정 설정을 자식에 넘기지 않는다.
-const env = {};
-for (const key of ["SystemRoot", "WINDIR", "SystemDrive", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]) {
-  if (process.env[key]) env[key] = process.env[key];
-}
-const child = spawn(executable, args, { cwd: root, env, shell: false, stdio: "inherit" });
+const child = launch(args);
 child.on("error", () => console.error("Windows용 Electron을 실행할 수 없습니다."));
 child.on("close", code => { process.exitCode = code ?? 1; });

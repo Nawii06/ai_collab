@@ -13,6 +13,7 @@
     "build:renderer": "esbuild src/renderer/app.tsx src/renderer/style.css --bundle --minify --charset=utf8 --outdir=dist/renderer --target=chrome130 && node -e \"require('node:fs').copyFileSync('src/renderer/index.html','dist/renderer/index.html')\"",
     "dev": "npm run build && node scripts/desktop.mjs",
     "test:ui": "npm run build && node scripts/desktop.mjs test",
+    "test:recovery": "npm run build && node tests/restart.mjs",
     "demo": "npm run build && node dist/demo.js",
     "check:live": "npm run build && node dist/check-live.js"
   },

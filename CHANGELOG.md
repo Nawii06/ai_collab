@@ -4,6 +4,19 @@
 
 ## 미출시 앱
 
+### 2026-12-27 · 04 모의 협업과 SQLite 복구
+
+| 구분 | 파일과 변경 사항 |
+|---|---|
+| 배정과 검토 | `src/core/room.ts`, `src/core/collaboration.ts`, `src/core/room-state.ts`, `src/providers/room-mock.ts`. 두 모의 실행기에 독립 입력과 검증한 상대 요약을 전달한다. 권한 부족 시 배정을 보류하고 예산과 공지 기한을 검증한다. 최대 2회·6건 후에는 사용자 판단을 기다린다. |
+| 실행과 저장 | `src/main/index.ts`, `src/main/window.ts`, `src/main/session.ts`, `src/main/ipc.ts`, `src/preload/index.cts`, `src/storage/sqlite.ts`. 사용자별 SQLite, 프로젝트 분리, 중복 방지, 새 승인과 이전 응답 보존, 저장 오류 시 중단을 구현했다. |
+| 화면 | `src/renderer/`의 `app.tsx`, `Panels.tsx`, `Review.tsx`, `presentation.ts`, `style.css`. 3열 4영역과 좁은 창의 탭을 유지했다. 프로젝트 전환·검색, 권한과 이견 선택, 재개 전 전달 범위 및 결과 표시 변경을 추가했다. |
+| 실행 명령 | `package.json`, `scripts/desktop.mjs`, `scripts/electron.mjs`. 개발 창과 시험 창의 실행 환경을 분리된 자식 프로세스에서 구성하고 `test:recovery`를 추가했다. 새 패키지는 없다. |
+| 검증 | `tests/`의 `collaboration.test.ts`, `storage.test.ts`, `recovery.test.ts`, `session.test.ts`, `ipc.test.ts`, `room.e2e.mjs`, `flows.e2e.mjs`, `collaboration.e2e.mjs`, `restart.mjs`, `restart.e2e.mjs`. 모의 입력, 상태 전이, DB 오류, 화면과 비정상 종료 복구를 시험한다. |
+| 안내와 판정 | [실행 안내](README.md), [시험 계획](TEST_PLAN.md), [진행 대장](PROGRESS.md), [이슈 및 복구](ISSUES.md), 이 변경 이력. T04-A~C 통과, T04-L 미실행. |
+
+**되돌리기** 앱을 닫고 [자료 복구 절차](ISSUES.md)에 따라 DB와 보조 파일을 보존한다. 사용자 변경을 유지하려면 03 커밋 `3548d35`를 별도 작업 폴더에서 빌드한다. 03은 DB를 읽지 않는다. 04로 돌아올 때 검증된 DB 사본의 프로젝트와 마지막 응답부터 대조한다. 앱 데이터와 시험 캡처는 커밋하지 않는다.
+
 ### 2026-12-27 · 03 Windows 모의 업무 화면
 
 | 구분 | 파일과 변경 사항 |

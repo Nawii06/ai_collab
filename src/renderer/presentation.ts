@@ -1,11 +1,25 @@
 import type { Provider, Status, WorkEvent } from "../core/contracts.ts";
-import type { RoomTask } from "../core/room.ts";
+import type { Project, RoomTask, Scenario, Subject } from "../core/room.ts";
 
 export const example = "신청 10명 중 1명이 취소했습니다. 1인당 2,000,000원 기준으로 지급 총액을 검토해 주세요.";
 export const sampleFile = "현장실습_참여자별_지원금_신청현황_및_지급대상자_취소내역_검산용.csv";
+export const projects: Record<Project, string> = { "project-a": "프로젝트 A", "project-b": "프로젝트 B" };
+export const samples: Record<Subject, { label: string; title: string; request: string; file: string }> = {
+  budget: { label: "예산 A", title: "지급 예정액 검산", request: example, file: sampleFile },
+  notice: {
+    label: "공지 A", title: "참여기업 안내문",
+    request: "승인된 변경 공지를 반영해 참여기업 회신 기한을 안내하는 제목과 본문을 작성해 주세요.",
+    file: "참여기업_모집안_및_회신기한_연장_승인_공지.txt",
+  },
+  uncertain: {
+    label: "공지 B", title: "회신 기한 확인",
+    request: "두 공지의 기한이 다릅니다. 어느 날짜를 적용할지 먼저 확인하고 참여기업 안내문을 작성해 주세요.",
+    file: "참여기업_모집안_및_적용_순서가_불분명한_변경_공지.txt",
+  },
+};
 export const names = { codex: "GPT", claude: "Claude", system: "협업실", user: "나" };
 export const states: Record<Status, string> = {
-  queued: "대기 중", running: "진행 중", waiting_approval: "승인 대기", paused: "일시정지",
+  queued: "대기 중", running: "진행 중", waiting_approval: "확인 대기", paused: "일시정지",
   completed: "완료", cancelled: "취소됨", failed: "실패",
 };
 export const kinds: Record<WorkEvent["kind"], string> = {
@@ -13,7 +27,10 @@ export const kinds: Record<WorkEvent["kind"], string> = {
   error: "오류", approval: "승인", result: "최종 결과", artifact: "산출물",
 };
 export const workflows = { parallel: "병렬 작업", review: "교차 검토", debate: "의견 조율" };
-export const scenarios = { normal: "정상 진행", failure: "검토자 실패", auth: "인증 필요", approval: "승인 요청" };
+export const scenarios: Record<Scenario, string> = {
+  normal: "정상 진행", failure: "검토자 실패", auth: "인증 필요", approval: "공유 승인 요청",
+  permission: "작성 권한 부족", conflict: "이견 지속",
+};
 export const other = (p: Provider) => p === "codex" ? "claude" : "codex";
 export const role = (p: Provider, writer: Provider) => p === writer ? "작성자" : "검토자";
 export const isBusy = (task: RoomTask | null) =>

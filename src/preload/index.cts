@@ -17,6 +17,9 @@ if (window === window.top) {
     cancelTask: ref => invoke("room:cancelTask", ref),
     retryTask: ref => invoke("room:retryTask", ref),
     resolveApproval: input => invoke("room:resolveApproval", input),
+    choose: input => invoke("room:choose", input),
+    changeFormat: input => invoke("room:changeFormat", input),
+    selectProject: projectId => invoke("room:selectProject", projectId),
     getSnapshot: () => invoke("room:getSnapshot"),
     onEvent(listener) {
       if (typeof listener !== "function") throw new TypeError("화면 갱신 함수를 지정하세요.");

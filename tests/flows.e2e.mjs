@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function runFlows(win, capture) {
+export async function runFlows(win, capture, runCollaboration) {
   const web = win.webContents;
   const read = (fn, ...args) => web.executeJavaScript("(" + fn + ")(..." + JSON.stringify(args) + ")");
   const current = () => read(async () => (await window.room.getSnapshot()).current);
@@ -129,6 +129,9 @@ export async function runFlows(win, capture) {
   }
   console.log("T03-B · 중복·정지·재개·취소·재시도·역할 교체·인증·승인·거절 통과");
 
+  const baseline = await read(() => window.room.getSnapshot());
+  await runCollaboration(win, capture);
+
   // 메인에서 합성 출력 하나를 보내 렌더러의 텍스트 처리만 검사한다.
   const prefs = web.getLastWebPreferences();
   assert.ok(prefs.sandbox && prefs.contextIsolation && !prefs.nodeIntegration && !prefs.webviewTag);
@@ -145,11 +148,11 @@ export async function runFlows(win, capture) {
     }
   });
   assert.ok(safe);
-  const snapshot = await read(() => window.room.getSnapshot());
+  const snapshot = baseline;
   const html = '<img id="unsafe" src="invalid" onerror="window.unexpected=true"><script>window.unexpected=true</script>';
   const output = snapshot.current.events.find(event => event.kind === "proposal");
   output.summary = html;
-  snapshot.revision++;
+  snapshot.revision = (await read(() => window.room.getSnapshot())).revision + 1;
   web.mainFrame.send("room:event", snapshot);
   await wait("출력 격리", text => document.querySelector(".feed").textContent.includes(text), html);
   assert.ok(await read(() => !document.querySelector("#unsafe") && !window.unexpected &&

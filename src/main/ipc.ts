@@ -1,8 +1,8 @@
-import type { ApprovalInput, CreateInput, Snapshot, TaskRef } from "../core/room.ts";
+import type { ApprovalInput, CreateInput, DecisionInput, FormatInput, Project, Snapshot, TaskRef } from "../core/room.ts";
 
 export const commands = [
   "room:createTask", "room:pauseTask", "room:resumeTask", "room:cancelTask",
-  "room:retryTask", "room:resolveApproval", "room:getSnapshot",
+  "room:retryTask", "room:resolveApproval", "room:choose", "room:changeFormat", "room:selectProject", "room:getSnapshot",
 ] as const;
 
 type Actions = {
@@ -12,6 +12,9 @@ type Actions = {
   cancel(ref: TaskRef): Snapshot;
   retry(ref: TaskRef): Snapshot;
   resolve(input: ApprovalInput): Snapshot;
+  choose(input: DecisionInput): Snapshot;
+  changeFormat(input: FormatInput): Snapshot;
+  selectProject(projectId: Project): Snapshot;
   snapshot(): Snapshot;
 };
 type Frame = { readonly url: string; readonly parent: unknown; readonly detached: boolean };
@@ -49,14 +52,34 @@ function uuid(value: unknown): value is string {
 }
 
 export function creation(value: unknown): value is CreateInput {
-  return shape(value, ["requestId", "request", "assignment", "writer", "workflow", "scenario"]) &&
+  const keys = ["requestId", "request", "assignment", "writer", "workflow", "scenario"];
+  if (typeof value !== "object" || value === null) return false;
+  for (const key of ["subject", "projectId"]) if (Object.hasOwn(value, key)) keys.push(key);
+  return shape(value, keys) &&
+    (!Object.hasOwn(value, "subject") || value.subject === "budget" || value.subject === "notice" || value.subject === "uncertain") &&
+    (!Object.hasOwn(value, "projectId") || project(value.projectId)) &&
     uuid(value.requestId) && typeof value.request === "string" && value.request.length <= 2000 &&
     value.request.trim() !== "" && !value.request.includes("\0") &&
     (value.assignment === "auto" || value.assignment === "manual") &&
     (value.writer === "codex" || value.writer === "claude") &&
     (value.workflow === "parallel" || value.workflow === "review" || value.workflow === "debate") &&
     (value.scenario === "normal" || value.scenario === "failure" ||
-     value.scenario === "auth" || value.scenario === "approval");
+     value.scenario === "auth" || value.scenario === "approval" ||
+     value.scenario === "permission" || value.scenario === "conflict");
+}
+
+export function project(id: unknown): id is Project {
+  return id === "project-a" || id === "project-b";
+}
+
+function choice(value: unknown): value is DecisionInput {
+  return shape(value, ["taskId", "attemptId", "choice"]) && uuid(value.taskId) && uuid(value.attemptId) &&
+    typeof value.choice === "string" && ["verified", "original", "extension", "reassign", "cancel"].includes(value.choice);
+}
+
+function format(value: unknown): value is FormatInput {
+  return shape(value, ["taskId", "attemptId", "format"]) && uuid(value.taskId) && uuid(value.attemptId) &&
+    (value.format === "summary" || value.format === "detail");
 }
 
 function reference(value: unknown): value is TaskRef {
@@ -80,6 +103,9 @@ export function dispatchRoom(
   if (args.length === 1) {
     if (channel === "room:createTask" && creation(input)) return room.create(input);
     if (channel === "room:resolveApproval" && approval(input)) return room.resolve(input);
+    if (channel === "room:choose" && choice(input)) return room.choose(input);
+    if (channel === "room:changeFormat" && format(input)) return room.changeFormat(input);
+    if (channel === "room:selectProject" && project(input)) return room.selectProject(input);
     if (reference(input)) {
       switch (channel) {
         case "room:pauseTask": return room.pause(input);

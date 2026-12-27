@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BrowserWindow, session } from "electron";
+import { app, BrowserWindow, session } from "electron";
+import { SqliteStore } from "../storage/sqlite.ts";
 import { allowResource, commands, dispatchRoom, isRoomPage } from "./ipc.ts";
 import { Session } from "./session.ts";
 
 const documentPath = join(import.meta.dirname, "../renderer/index.html");
 const page = pathToFileURL(documentPath).href;
 
-export function createWindow(): BrowserWindow {
-  // 창마다 지속 저장하지 않는 독립 세션을 사용한다.
+export function createWindow(store = new SqliteStore(join(app.getPath("userData"), "room.sqlite"))): BrowserWindow {
+  // 작업은 메인의 SQLite에만 저장하고 브라우저 세션은 분리한다.
   const isolated = session.fromPartition("room-" + randomUUID(), { cache: false });
   isolated.setPermissionCheckHandler(() => false);
   isolated.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
@@ -55,7 +56,7 @@ export function createWindow(): BrowserWindow {
 
   const room = new Session(snapshot => {
     if (isRoomPage(contents, page)) contents.mainFrame.send("room:event", snapshot);
-  });
+  }, 700, store);
   const ipc = contents.ipc;
   for (const channel of commands) {
     ipc.handle(channel, (source, ...args) => {

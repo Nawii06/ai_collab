@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app } from "electron";
 import { createWindow } from "../dist/main/window.js";
+import { SqliteStore } from "../dist/storage/sqlite.js";
 import { runFlows } from "./flows.e2e.mjs";
+import { runCollaboration } from "./collaboration.e2e.mjs";
 
 app.enableSandbox();
 app.commandLine.appendSwitch("disable-background-networking");
@@ -88,7 +90,7 @@ function key(selector, value) {
 
 async function smoke() {
   await app.whenReady();
-  const win = createWindow();
+  const win = createWindow(new SqliteStore(":memory:"));
   const web = win.webContents;
   let networkRequests = 0;
   web.session.webRequest.onBeforeSendHeaders((request, reply) => {
@@ -221,7 +223,7 @@ async function smoke() {
   assert.ok(await read(async () => (await window.room.getSnapshot()).current === null));
   console.log("T03-A · 3열·탭·경계·합성 키 입력·웹 확대 125/150%와 복원 통과");
   stage = "모의 작업 및 보안 검사";
-  await runFlows(win, capture);
+  await runFlows(win, capture, runCollaboration);
   assert.equal(networkRequests, 0, "외부 요청 감지");
   console.log("T03-C · 렌더러 외부 전송 요청 0건");
 }
