@@ -6,7 +6,11 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, w
 import { basename, dirname, join, parse } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { accountQuery } from "../dist/providers/account.js";
-import { checkedVersions, claudeIsolation, claudeModelOptions, codexSubscriptionOptions } from "../dist/providers/isolation.js";
+import { CliFailure } from "../dist/providers/failure.js";
+import {
+  checkedVersions, claudeIsolation, claudeModelOptions, codexIsolation, codexIsolationProblem,
+  codexSubscriptionOptions, matchesCliVersion,
+} from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
 import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
 import { parseAuth } from "../dist/providers/readiness.js";
@@ -16,8 +20,9 @@ function check(ok) {
 }
 
 // 새로 만든 빈 홈에서만 유효 설정을 조회한다. 실제 계정의 설정이나 인증 자료는 조회하지 않는다.
-async function verifyCodexSettings(exe, cwd, env) {
+async function verifyCodexSettings(exe, cwd, env, features) {
   const query = accountQuery("codex");
+  check(isDeepStrictEqual(query.args, ["app-server", "--stdio", ...codexIsolation()]));
   const [init, ready] = query.input.split("\n");
   check(JSON.parse(init).method === "initialize" && JSON.parse(ready).method === "initialized");
   const args = [...query.args, ...codexSubscriptionOptions()];
@@ -32,21 +37,20 @@ async function verifyCodexSettings(exe, cwd, env) {
     child.stdin.write(init + "\n");
     for await (const line of lines) {
       const row = JSON.parse(line);
-      if (row.method === "remoteControl/status/changed" && row.params?.status === "disabled") continue;
-      check(row.id === step && row.result && !row.error);
+      if ("method" in row) {
+        check(row.method === "remoteControl/status/changed" && row.params?.status === "disabled" &&
+          !("id" in row) && !("error" in row) && !("result" in row));
+        continue;
+      }
+      check(row.id === step && row.result && !("error" in row));
       if (step === 1) {
         child.stdin.write(ready + '\n{"method":"config/read","id":2,"params":{"includeLayers":false}}\n');
       } else {
         check(step === 2);
         child.stdin.end();
-        const config = row.result.config;
-        check(config?.model === "gpt-6.3-astra" && config.model_reasoning_effort === "ultra");
-        console.log("codex 빈 프로필에서 Astra·Ultra 설정 확인");
-        check(config.agents?.enabled === false);
-        console.log("codex 하위 에이전트 비활성 확인");
-        for (const [i, arg] of args.entries()) {
-          if (arg === "--disable") check(config.features?.[args[i + 1]] === false);
-        }
+        const problem = codexIsolationProblem(row.result.config, features);
+        if (problem) console.error("codex 빈 홈 격리 불일치 ·", problem);
+        check(problem === null);
       }
       step++;
     }
@@ -76,25 +80,41 @@ async function test(root, systemRoot, executables) {
         env: environment, cwd: scratch, shell: false, windowsHide: true, timeout: 12000,
         encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024,
       });
-      check(!r.error && r.status === expectedExit && r.stderr === "");
+      // 진단 명령의 원문·경로는 출력하지 않는다. 실패한 단계와 검사 위치만 구분한다.
+      if (r.error || r.status !== expectedExit || r.stderr !== "") {
+        const stage = args[0] === "--version" ? "버전" : args.includes("--help") || args[0] === "help"
+          ? "도움말" : args.includes("features") ? "기능 목록" : "빈 홈 진단";
+        const issue = r.error ? new CliFailure(r.error.code === "ETIMEDOUT" ? "timeout" : "process")
+          : r.stderr !== "" ? CliFailure.unexpected("stderr") : new CliFailure("exit");
+        console.error(provider, stage, issue.message);
+        throw issue;
+      }
       return r.stdout;
     }
-    const version = diagnostic(["--version"]).trim().split(/\s+/);
-    check(version.includes(checkedVersions[provider]));
+    if (!matchesCliVersion(provider, diagnostic(["--version"]))) {
+      const issue = CliFailure.unexpected("stdout");
+      console.error(provider, "승인 버전 확인 실패 · 기준", checkedVersions[provider], issue.message);
+      throw issue;
+    }
     const codex = provider === "codex";
     const browser = loginEnv(provider, systemRoot, profiles[provider], scratch);
     mkdirSync(browser.LOCALAPPDATA);
     mkdirSync(browser.TEMP);
     const login = diagnostic(codex ? ["login", "--help"] : ["auth", "login", "--help"], browser);
-    if (!codex) check(login.includes("--claudeai"));
+    if (!codex) check(login.match(/--[a-zA-Z0-9-]+/g)?.includes("--claudeai"));
     const options = diagnostic(codex ? ["help", "exec"] : ["--help"]);
-    const features = codex ? diagnostic(["features", "list"]) : "";
     const args = cliArgs(provider, "model");
     if (codex) {
       check(args.filter(arg => arg === "--model").length === 1);
-      check(isDeepStrictEqual(args.slice(-5), ["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-"]));
+      check(isDeepStrictEqual(args, [
+        "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ephemeral",
+        ...codexIsolation(), "--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-",
+      ]));
       check(isDeepStrictEqual(args.filter(arg => arg.startsWith("agents.enabled=")), ["agents.enabled=false"]));
-      await verifyCodexSettings(exe, scratch, env);
+      const features = diagnostic(["features", "list", ...codexIsolation(), ...codexSubscriptionOptions()]);
+      await verifyCodexSettings(exe, scratch, env, features);
+      console.log("codex 빈 홈에서 Astra·Ultra, 읽기 전용, 지침·MCP·하위 에이전트 차단 확인");
+      console.log("codex 내부 실행 백엔드 활성 · 명령 도구 등록 및 터미널 비활성 확인");
     } else {
       // 이 버전은 --max-turns를 도움말에서 숨긴다. 고정 인수를 빈 프로필 조회로만 확인한다.
       const flags = claudeModelOptions();
@@ -125,11 +145,11 @@ async function test(root, systemRoot, executables) {
       }
       console.log(provider, "빈 홈 내장 플러그인 6개 대조 · 입력·작성·표시 확장 차단, 보호 기능 유지 · 영구 변경 없음");
     }
-    args.forEach((arg, i) => {
-      if (!codex && arg === "--max-turns") return;
-      if (arg.startsWith("--")) check(options.includes(arg));
-      if (arg === "--disable") check(features.split(/\r?\n/).some(line => line.split(/\s+/)[0] === args[i + 1]));
-    });
+    const supported = new Set(options.match(/--[a-zA-Z0-9-]+/g));
+    for (const arg of args) {
+      if (!codex && arg === "--max-turns") continue;
+      if (arg.startsWith("--")) check(supported.has(arg));
+    }
     console.log(provider, checkedVersions[provider], "서명·버전·격리 옵션 확인");
     const command = { provider, purpose: "auth", executable: exe, args: cliArgs(provider, "auth"), input: "" };
     const status = { stdout: "", stderr: "" };

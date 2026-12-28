@@ -127,6 +127,30 @@ test("T02-B | 두 CLI의 승인 버전이 모두 일치하기 전에는 계정 �
   }
 });
 
+test("T02-B | 정확한 Codex 빌드로 모의 검산하고 승인 후 버전이 달라지면 양쪽 요청을 막는다", async () => {
+  for (const next of ["0.180.0-alpha.5.1", "0.178.0-alpha.5", "0.180.0-alpha.5", "0.180.0-alpha.5.2"]) {
+    let version: string = checkedVersions.codex;
+    const app = setup(provider => ({
+      ...ready(provider), version: provider === "codex" ? version : checkedVersions.claude,
+    }));
+    const accounts = await app.bind();
+    version = next;
+    const report = await app.run(accounts);
+    if (next === checkedVersions.codex) {
+      assert.equal(report.status, "completed");
+      assert.deepEqual(report.result, { eligible: 9, amount: 18_000_000 });
+      app.check(report, 4);
+    } else {
+      assert.equal(report.status, "blocked");
+      assert.equal(report.code, "denied");
+      assert.equal(app.identity.authChecks, 2);
+      app.check(report, 0);
+      version = checkedVersions.codex;
+      await assert.rejects(accounts.verify(), { code: "denied" });
+    }
+  }
+});
+
 test("T02-B | 최초·최종 Claude 조회 중 Codex 과금 조건 변경 시 승인·결과를 확정하지 않는다", async () => {
   for (const last of [false, true]) {
     let risk = false;

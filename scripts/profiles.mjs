@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join, parse } from "node:path";
 import { checkAccount } from "../dist/providers/account.js";
-import { checkedVersions, fixedModels, subscriptionLogin } from "../dist/providers/isolation.js";
+import { checkedVersions, fixedModels, matchesCliVersion, subscriptionLogin } from "../dist/providers/isolation.js";
 import { execute } from "../dist/providers/process.js";
 import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver } from "../dist/providers/windows.js";
 
@@ -32,10 +32,13 @@ async function diagnose(action, provider, trust) {
     env: isolatedEnv(provider, trust.systemRoot, home, trust.workRoot),
   };
   const version = spawnSync(executable, ["--version"], {
-    ...options, windowsHide: true, timeout: 12000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    ...options, windowsHide: true, timeout: 12000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4096,
   });
-  requireSafe(version.status === 0 && !version.stderr.trim() &&
-    version.stdout.trim().split(/\s+/).includes(checkedVersions[provider]));
+  if (version.error || version.status !== 0 || version.stderr !== "" || !matchesCliVersion(provider, version.stdout)) {
+    console.error(provider, "승인 버전 확인 실패 · 기준", checkedVersions[provider]);
+    process.exitCode = 1;
+    return;
+  }
   await checkProfileLayout(trust, provider);
   const status = await execute(windowsDriver(trust), { provider, executable, purpose: "auth", input: "" },
     AbortSignal.timeout(20000), { timeoutMs: 15000, bytes: 65536 });
