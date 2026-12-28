@@ -20,6 +20,7 @@ export interface ProcessDriver {
   readonly strictModelOutput?: boolean;
   // 병렬 요청도 함께 멈출 수 있도록 원문 없이 첫 위험을 즉시 알린다.
   onRisk?(failure: CliFailure, provider: Provider): void;
+  onClaudeTrace?(trace: CliStream["claudeTrace"]): void;
   // 취소해도 해당 실행기의 정리가 끝난 뒤에만 반환한다.
   run(command: Command, signal: AbortSignal, output: Output): Promise<number | null>;
 }
@@ -169,5 +170,9 @@ export async function execute(
     for (const chunk of stderr) chunk.fill(0);
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
+    if (strict && provider === "claude") {
+      try { driver.onClaudeTrace?.(stream.claudeTrace); }
+      catch { /* 종료 후 진단 실패로 원래 판정을 바꾸지 않는다. */ }
+    }
   }
 }

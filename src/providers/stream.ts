@@ -1,7 +1,7 @@
 import type { Provider } from "../core/contracts.ts";
 import type { StderrStage } from "./codex-stderr.ts";
 import { rejectedClaudeDetail, type ClaudeDetail, type ClaudeStage } from "./claude-subtype.ts";
-import { checkControlFields, checkRefreshSession, readRefresh, type RefreshSession } from "./claude-startup.ts";
+import { checkControlFields, checkRefreshSession, readRefresh, rejectedRefreshIssues, type RefreshSession } from "./claude-startup.ts";
 import { CliFailure } from "./failure.ts";
 import { fixedModels } from "./isolation.ts";
 
@@ -296,6 +296,8 @@ export class CliStream {
   #codexStage: StderrStage = "none";
   #claudeStage: ClaudeStage = "none";
   #refresh: RefreshSession | undefined;
+  #checkedRefresh = false;
+  #checkedResult = false;
   #complete = false;
   #closed = false;
 
@@ -313,6 +315,11 @@ export class CliStream {
   }
 
   get codexStage() { return this.#codexStage; }
+
+  // 폐기 후에도 요청별 검사 지점만 남긴다. 초기화·최종 결과 검증 전후를 구분한다.
+  get claudeTrace() {
+    return Object.freeze({ refresh: this.#checkedRefresh, stage: this.#claudeStage, result: this.#checkedResult });
+  }
 
   finish(exitCode: number | null): string {
     try {
@@ -383,7 +390,12 @@ export class CliStream {
         if (notice) {
           if (this.#refresh || this.#claudeStage !== "none") throw CliFailure.unexpected("refresh_order");
           this.#refresh = notice;
+          this.#checkedRefresh = true;
           return;
+        }
+        if (row.event === "ui.render" && !this.#refresh && this.#claudeStage === "none") {
+          const detail = rejectedClaudeDetail("system", row, this.#claudeStage, boundary);
+          throw CliFailure.unexpected("event_subtype", { ...detail, refreshIssues: rejectedRefreshIssues(row, line) });
         }
       }
       const checked = checkTrialEvent(this.#provider, row, this.#claudeStage, boundary);
@@ -393,6 +405,7 @@ export class CliStream {
         if (isRow(row.rate_limit_info)) checkControlFields(row.rate_limit_info);
         if (this.#claudeStage === "none" && checked !== "init") throw CliFailure.unexpected("missing_init");
         if (this.#refresh) checkRefreshSession(this.#refresh, row, checked === "init");
+        if (row.type === "result") this.#checkedResult = true;
       }
       if (checked) this.#claudeStage = checked;
     }

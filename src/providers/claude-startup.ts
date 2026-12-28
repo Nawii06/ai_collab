@@ -1,4 +1,5 @@
 import { CliFailure } from "./failure.ts";
+import type { RefreshIssue } from "./claude-subtype.ts";
 import { checkedVersions, fixedModels } from "./isolation.ts";
 
 type Row = Record<string, unknown>;
@@ -11,13 +12,32 @@ function isUuid(value: unknown): value is string {
     /^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
+const refreshFields = ["type", "subtype", "event", "uuid", "session_id"];
+const tooLong = (line: string) => line.length > 256;
+const hasEscape = (line: string) => line.includes("\\");
+
 // 이미 위험 검사와 중복 키 검사를 마친 JSON 객체만 받는다. 원문 보정이나 진단 결과로 승인하지 않는다.
 export function readRefresh(row: Row, line: string): RefreshSession | undefined {
   if (checkedVersions.claude !== "2.1.356" || row.type !== "system" || row.subtype !== "ui_invalidate" ||
-      row.event !== "ui.render" || line.length > 256 || line.includes("\\") ||
-      Object.keys(row).length !== 5 || !["type", "subtype", "event", "uuid", "session_id"].every(k => Object.hasOwn(row, k)) ||
+      row.event !== "ui.render" || tooLong(line) || hasEscape(line) ||
+      Object.keys(row).length !== refreshFields.length || !refreshFields.every(k => Object.hasOwn(row, k)) ||
       !isUuid(row.uuid) || !isUuid(row.session_id) || row.uuid === row.session_id) return undefined;
   return { session: row.session_id, seen: new Set([row.uuid]) };
+}
+
+// 첫 갱신을 거부한 뒤에만 호출한다. 원래 줄의 이스케이프·길이와 파싱된 값의 형식은 독립적이다.
+// 누락은 기존 구조 진단에 맡긴다. 일치 여부는 두 값이 모두 문자열일 때만 의미가 있다.
+export function rejectedRefreshIssues(row: Row, line: string): readonly RefreshIssue[] {
+  const issues: RefreshIssue[] = [];
+  const event = Object.getOwnPropertyDescriptor(row, "uuid");
+  const session = Object.getOwnPropertyDescriptor(row, "session_id");
+  if (Object.keys(row).some(key => !refreshFields.includes(key))) issues.push("extra");
+  if (tooLong(line)) issues.push("overLength");
+  if (hasEscape(line)) issues.push("escaped");
+  if (event && !isUuid(event.value)) issues.push("eventFormat");
+  if (session && !isUuid(session.value)) issues.push("sessionFormat");
+  if (typeof event?.value === "string" && event.value === session?.value) issues.push("sameId");
+  return issues;
 }
 
 const capabilities = new Set([

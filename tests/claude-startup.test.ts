@@ -254,3 +254,24 @@ test("T02-B | BUG-014 세 번째 모의 요청에서 세션이 바뀌면 마지�
   assert.equal(driver.active, 0);
   assert.doesNotMatch(JSON.stringify(report), privateFields);
 });
+
+test("T02-B | BUG-014 종료 진단은 식별자 없이 통과한 갱신·단계·결과만 남기고 최초 중단을 보존한다", async () => {
+  for (const [rows, refresh, stage, resultChecked, failure] of [
+    [[{ ...notice, unhooked: [] }], false, "none", false, "event_subtype"],
+    [[notice, { ...init, session_id: id(7) }], true, "none", false, "refresh_session"],
+    [[notice, init, rate, { ...result, uuid: id(1) }], true, "rate_limit", false, "refresh_session"],
+    [[notice, init, assistant, { ...result, event: "ui.render" }], true, "assistant", false, "unexpected_control"],
+    [[init, result], false, "init", true, null],
+    [valid, true, "assistant", true, null],
+  ] as const) {
+    const traces: unknown[] = [];
+    const driver: ProcessDriver = new MockProcess(() => output(lines([...rows])), { strictModelOutput: true });
+    driver.onClaudeTrace = trace => { traces.push(trace); throw new Error("합성비공개"); };
+    const job = execute(driver, { purpose: "model", provider: "claude", input: "합성", executable: "mock" },
+      new AbortController().signal);
+    if (failure) await assert.rejects(job, { origin: failure });
+    else assert.deepEqual(await job, { purpose: "model", text: answer });
+    assert.deepEqual(traces, [{ refresh, stage, result: resultChecked }]);
+    assert.doesNotMatch(JSON.stringify(traces), privateFields);
+  }
+});

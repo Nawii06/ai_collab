@@ -112,6 +112,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
   }
   const counted: ProcessDriver = {
     mode, strictModelOutput,
+    onClaudeTrace(trace) { driver.onClaudeTrace?.(trace); },
     onRisk(error, provider) {
       if (!risk) riskSource = provider;
       interrupt(error);
@@ -266,6 +267,12 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
           "· 임시 플러그인 폴더", states[cache]);
       },
     });
+    driver.onClaudeTrace = ({ refresh, stage, result }) => {
+      const stages = { none: "없음", init: "초기화", rate_limit: "한도", assistant: "답변" };
+      console.log("[Claude 검사 통과 지점]", "첫 갱신", refresh ? "통과" : "통과 기록 없음",
+        "· 마지막 단계", result ? "결과 사건" : stages[stage],
+        "· 갱신 후 세션 대조", refresh && stage !== "none" ? "표시 단계까지 일치" : "통과 기록 없음");
+    };
     const permission = await terminal.question(
       "두 구독의 계정·작업 공간과 Codex 모델 목록·한도·크레딧을 조회합니다. 공식 서비스와 통신할 수 있습니다. " +
       "모델 호출 없이 조회하려면 '계정 확인'을 입력하세요. ", { signal: controller.signal });

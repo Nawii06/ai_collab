@@ -53,6 +53,11 @@ const structures = {
 type UnknownSystem = Readonly<{
   style: keyof typeof spelling; topic: keyof typeof topics; structure: keyof typeof structures;
 }>;
+const refreshLabels = {
+  extra: "허용 목록 밖 필드", overLength: "줄 길이 제한 초과", escaped: "이스케이프 표기",
+  eventFormat: "사건 식별자 형식 불일치", sessionFormat: "세션 식별자 형식 불일치", sameId: "두 식별자 동일",
+} as const;
+export type RefreshIssue = keyof typeof refreshLabels;
 const stages = {
   none: "이전 검사 완료 사건 없음", init: "초기화 검사 후",
   rate_limit: "사용 한도 검사 후", assistant: "AI 답변 검사 후",
@@ -67,6 +72,7 @@ export type ClaudeDetail = Readonly<{
   line: keyof typeof lines;
   banner?: Banner;
   unknownSystem?: UnknownSystem;
+  refreshIssues?: readonly RefreshIssue[];
 }>;
 
 function key<T extends object>(labels: T, value: unknown): value is keyof T {
@@ -180,6 +186,22 @@ function field(value: unknown, name: string): unknown {
   return Object.getOwnPropertyDescriptor(value, name)?.value;
 }
 
+// 인덱스 접근자·상속값·임의 속성을 복사하지 않는다. 외부 배열과 표시 순서도 공유하지 않는다.
+const refreshOrder = Object.keys(refreshLabels) as RefreshIssue[];
+function safeRefreshIssues(value: unknown, structure: UnknownSystem["structure"]): readonly RefreshIssue[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > refreshOrder.length) return;
+  const flags = new Set<RefreshIssue>();
+  for (let i = 0; i < value.length; i++) {
+    const flag: unknown = Object.getOwnPropertyDescriptor(value, String(i))?.value;
+    if (!key(refreshLabels, flag) || flags.has(flag)) return;
+    flags.add(flag);
+  }
+  if (flags.has("sameId") && flags.has("eventFormat") !== flags.has("sessionFormat")) return;
+  if (structure === "uiMissing" && (flags.has("sameId") || (flags.has("eventFormat") && flags.has("sessionFormat")))) return;
+  if (structure !== "uiMissing" && structure !== "other" && !flags.has("extra")) return;
+  return Object.freeze(refreshOrder.filter(flag => flags.has(flag)));
+}
+
 // 예외를 복제할 때도 검증된 필드만 새로 구성한다. 접근자와 상속값은 읽지 않는다.
 export function safeClaudeDetail(detail?: ClaudeDetail): ClaudeDetail | undefined {
   const event = field(detail, "event"), subtype = field(detail, "subtype");
@@ -194,7 +216,10 @@ export function safeClaudeDetail(detail?: ClaudeDetail): ClaudeDetail | undefine
     const data = field(detail, "unknownSystem");
     const style = field(data, "style"), topic = field(data, "topic"), structure = field(data, "structure");
     if (!key(spelling, style) || !key(topics, topic) || !key(structures, structure)) return undefined;
-    return Object.freeze({ event, subtype, stage, line, unknownSystem: Object.freeze({ style, topic, structure }) });
+    const issues = stage === "none" && style === "token" && topic === "render" &&
+      structure !== "bare" && structure !== "metadata" ? safeRefreshIssues(field(detail, "refreshIssues"), structure) : undefined;
+    return Object.freeze({ event, subtype, stage, line, unknownSystem: Object.freeze({ style, topic, structure }),
+      ...(issues ? { refreshIssues: issues } : {}) });
   }
   if (subtype === "banner") {
     const data = field(detail, "banner");
@@ -211,6 +236,11 @@ export function describeClaude(detail: ClaudeDetail) {
   const b = detail.banner;
   if (b) labels.push(levels[b.level], tags[b.tag], stops[b.stop], "안내 문구 단서 " + hints[b.hint]);
   const u = detail.unknownSystem;
-  if (u) labels.push(spelling[u.style], "이름 단서 " + topics[u.topic], structures[u.structure]);
+  if (u) {
+    labels.push(spelling[u.style], "이름 단서 " + topics[u.topic]);
+    // 렌더링 표지 자체도 other가 되므로 추가 키의 존재는 별도 검사 결과로만 표시한다.
+    if (u.topic !== "render" || u.structure !== "other") labels.push(structures[u.structure]);
+  }
+  for (const issue of detail.refreshIssues ?? []) labels.push(refreshLabels[issue]);
   return labels.join(" · ");
 }
