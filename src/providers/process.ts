@@ -95,9 +95,7 @@ export async function execute(
         const diagnostic = part.trimStart();
         if (!diagnostic) return;
         if (provider !== "codex") throw CliFailure.unexpected("stderr");
-        throw new CliFailure("unexpected", undefined, "stderr", {
-          kind: classifyCodexStderr(diagnostic), stage: stream.codexStage,
-        });
+        throw new CliFailure("unexpected", undefined, "stderr", classifyCodexStderr(diagnostic, stream.codexStage));
       } finally {
         // Node의 RegExp.input·캡처가 원문을 참조하지 않게 중단 알림 전에 빈 입력으로 교체한다.
         /^$/.test("");

@@ -133,22 +133,22 @@ for (const provider of ["codex", "claude"] as const) {
 const sample = { provider: "codex", executable: ready("codex").executable!, purpose: "model", input: "합성 요청" } as const;
 
 test("T02-B | BUG-013 Codex는 첫 비공백 조각의 접두사만 분류하고 즉시 중단한다", async () => {
-  for (const [prefix, kind] of [
+  for (const [prefix, kind, warning, line] of [
     ["error: unexpected argument ", "arguments"],
     ["Error: Unknown feature flag: ", "arguments"],
     ["Error parsing -c overrides: ", "config"],
     ["Error loading config.toml:\n", "config"],
     ["Error loading rules:\n", "rules"],
-    ["warning: Untrusted project-local configuration is disabled. ", "project"],
+    ["warning: Untrusted project-local configuration is disabled. ", "project", "project", "open"],
     ["Not inside a trusted directory and --skip-git-repo-check was not specified.", "git"],
-    ["WARNING: proceeding, even though we could not create PATH aliases: ", "path"],
-    ["WARNING: failed to clean up stale arg0 temp dirs: ", "path"],
+    ["WARNING: proceeding, even though we could not create PATH aliases: ", "path", "aliases", "open"],
+    ["WARNING: failed to clean up stale arg0 temp dirs: ", "path", "cleanup", "open"],
     ["Error finding codex home: ", "home"],
     ["Failed to read prompt from stdin: ", "stdin"],
     ["Could not create otel exporter: ", "telemetry"],
-    ["2026-01-01T00:00:00.123456Z  \x1b[33mWARN\x1b[0m codex_mcp_startup: ", "mcp"],
+    ["2026-01-01T00:00:00.123456Z  \x1b[33mWARN\x1b[0m codex_mcp_startup: ", "mcp", "mcp", "open"],
     ["Error: app-server stream disconnected: ", "connection"],
-    ["\x1b[31mwarning:\x1b[0m tool_call\nError loading rules: ", "warning"],
+    ["\x1b[31mwarning:\x1b[0m tool_call\nError loading rules: ", "warning", "direct", "ended"],
     ["ERROR codex_test: Error loading rules: ", "error"],
     ["\x1b[33m", "prefix"],
     ["2026-01-01T00:00:00.123Z ", "prefix"],
@@ -175,7 +175,7 @@ test("T02-B | BUG-013 Codex는 첫 비공백 조각의 접두사만 분류하고
       assert.equal(error.code, "unexpected");
       assert.equal(error.origin, "stderr");
       assert.equal(error.signalKind, undefined);
-      assert.deepEqual(error.stderrDetail, { kind, stage: "none" });
+      assert.deepEqual(error.stderrDetail, { kind, stage: "none", ...(warning ? { warning, line } : {}) });
       assert.deepEqual(error.stderrDetail, notices[0]?.stderrDetail);
       assert.equal(error.message, notices[0]?.message);
       assert.doesNotMatch(error.message + JSON.stringify(notices), /비공개|합성 경로|tool_call|2026-|\\u001b|codex_test/);
@@ -186,8 +186,84 @@ test("T02-B | BUG-013 Codex는 첫 비공백 조각의 접두사만 분류하고
   }
 });
 
+const approvalWarning = "WARNING: This thread is configured to ask a human for approval.";
+
+test("T02-B | BUG-013 첫 경고의 문구·형식·줄 경계를 고정값으로만 보고한다", async () => {
+  for (const [first, warning, line] of [
+    [approvalWarning + "\r\n비공개", "approval", "ended"],
+    ["Warning: -c/--config for fixture_key is deprecated. Set fixture_key in config.toml.", "server_option", "open"],
+    ["WARNING: OTel headers helper failed; telemetry is not being exported: 비공개", "otel_headers", "open"],
+    ["Warning: no last agent message; wrote empty content to C:\\private\\fixture", "last_message", "open"],
+    ["WARNING:", "label", "open"],
+    ["\x1b[33mWARN\x1b[0m ", "log_label", "open"],
+    ["2026-01-01T00:00:00Z WARN codex_mcp", "log", "open"],
+    ["WARN codex_mcp_startup_extra: 비공개", "log", "open"],
+    ["WARN codex_mcp_startup::fixture: 비공개", "log", "open"],
+    ["WARN fixture: " + approvalWarning, "log", "open"],
+    [approvalWarning + "fixture", "direct", "open"],
+    ["Warning: -c/--config for fixture_key is deprecated.fixture", "direct", "open"],
+    ["warning: 비공개\u2028" + approvalWarning, "direct", "ended"],
+    ["Warning: -c/--config for fixture_key", "direct", "open"],
+    ["warning:".padEnd(511, "x") + "\n", "direct", "ended"],
+    ["warning:".padEnd(512, "x"), "direct", "open"],
+    ["warning:".padEnd(512, "x") + "\n", "direct", "bounded"],
+  ] as const) {
+    const alerts: CliFailure[] = [];
+    let immediate = false;
+    const driver: ProcessDriver = {
+      mode: "mock", strictModelOutput: true,
+      onRisk(error) { alerts.push(error); },
+      async run(_, signal, receive) {
+        receive("stderr", Buffer.from(first));
+        immediate = signal.aborted && alerts.length === 1;
+        receive("stderr", Buffer.from("billing"));
+        receive("stdout", Buffer.from('{"type":"thread.started"}\n'));
+        return 0;
+      },
+    };
+    await assert.rejects(execute(driver, sample, new AbortController().signal), error => {
+      assert.ok(error instanceof CliFailure);
+      assert.equal(error.code, "unexpected");
+      assert.equal(error.origin, "stderr");
+      assert.equal(error.signalKind, undefined);
+      assert.deepEqual(error.stderrDetail, { kind: "warning", stage: "none", warning, line });
+      assert.deepEqual(alerts[0]?.stderrDetail, error.stderrDetail);
+      assert.equal(error.message, alerts[0]?.message);
+      assert.doesNotMatch(error.message + JSON.stringify(alerts), /비공개|fixture|private|codex_mcp|billing|2026-|WARNING|OTel/);
+      return true;
+    });
+    assert.ok(immediate);
+    assert.equal(alerts.length, 1);
+  }
+});
+
+test("T02-B | BUG-013 승인 경고가 어느 위치에서 잘려도 첫 조각에서 중단하고 뒷부분은 사용하지 않는다", async () => {
+  for (let split = 1; split < approvalWarning.length; split++) {
+    let immediate = false;
+    const driver: ProcessDriver = {
+      mode: "mock", strictModelOutput: true,
+      async run(_, signal, receive) {
+        receive("stderr", Buffer.from(approvalWarning.slice(0, split)));
+        immediate = signal.aborted;
+        receive("stderr", Buffer.from(approvalWarning.slice(split) + "\n"));
+        return 0;
+      },
+    };
+    await assert.rejects(execute(driver, sample, new AbortController().signal), error => {
+      assert.ok(error instanceof CliFailure);
+      assert.equal(error.code, "unexpected");
+      assert.equal(error.origin, "stderr");
+      assert.notEqual(error.stderrDetail?.warning, "approval");
+      assert.notEqual(error.stderrDetail?.line, "ended");
+      return true;
+    });
+    assert.ok(immediate);
+  }
+});
+
 test("T02-B | BUG-013 중단 알림에서 정규식의 마지막 입력과 캡처로 합성 원문을 읽을 수 없다", async () => {
   for (const [text, code] of [
+    ["Warning: -c/--config for fixture_key is deprecated. 비공개", "unexpected"],
     ["Error loading config.toml: 비공개", "unexpected"],
     ["비공개 billing", "billing"],
     ["비공개\n경고", "unexpected"],
@@ -212,6 +288,9 @@ test("T02-B | BUG-013 중단 알림에서 정규식의 마지막 입력과 캡�
 test("T02-B | BUG-013 위험 신호는 조각 전체에서 우선하며 다른 실행 경로에 세부 분류를 붙이지 않는다", async () => {
   for (const [provider, strict, data, code] of [
     ["codex", true, "warning: " + "x".repeat(1024) + "\n추가 결제", "billing"],
+    ["codex", true, approvalWarning + "\nHTTP 429 billing", "limit"],
+    ["codex", true, approvalWarning + " unauthorized", "expired"],
+    ["claude", true, approvalWarning, "unexpected"],
     ["codex", true, "Error loading rules:\nHTTP 429 billing", "limit"],
     ["codex", true, "Error: unauthorized 429", "expired"],
     ["codex", true, Buffer.from([0xff]), "malformed"],
@@ -234,7 +313,10 @@ test("T02-B | BUG-013 위험 신호는 조각 전체에서 우선하며 다른 �
 test("T02-B | BUG-013 Codex는 표준 오류 직전까지 검사가 끝난 마지막 사건만 구분한다", async () => {
   const answer = '{"type":"item.completed","item":{"type":"agent_message","text":"공유 금지"}}\n';
   for (const [stdout, stage] of [
-    ['{"type":"thread.started"}', "none"],
+    [Buffer.alloc(0), "none"],
+    [Buffer.of(0xe3), "bytes"],
+    [" \r\n", "bytes"],
+    ['{"type":"thread.started"}', "bytes"],
     ['{"type":"thread.started"}\n{"type":"turn.started"}', "thread"],
     ['{"type":"turn.started"}\n', "turn"],
     [answer, "item"],
@@ -245,11 +327,30 @@ test("T02-B | BUG-013 Codex는 표준 오류 직전까지 검사가 끝난 마�
     }), { strictModelOutput: true });
     await assert.rejects(execute(driver, sample, new AbortController().signal), error => {
       assert.ok(error instanceof CliFailure);
-      assert.deepEqual(error.stderrDetail, { kind: "warning", stage });
+      assert.deepEqual(error.stderrDetail, { kind: "warning", stage, warning: "direct", line: "open" });
       assert.doesNotMatch(error.message + JSON.stringify(error), /공유 금지|비공개|turn\.|agent_message/);
       return true;
     });
   }
+});
+
+test("T02-B | BUG-013 경고 종류와 줄 경계는 검증한 조합만 재구성한다", () => {
+  const base = { kind: "warning", stage: "none" } as const;
+  const fixed = { ...base, warning: "approval", line: "ended" } as const;
+  const copy = (detail: unknown) => new CliFailure("unexpected", undefined, "stderr", detail as never);
+  const ok = copy({ ...fixed, raw: "비공개" });
+  assert.deepEqual(ok.stderrDetail, fixed);
+  assert.ok(Object.isFrozen(ok.stderrDetail));
+  for (const invalid of ["__proto__", "constructor", "toString", "비공개", ["approval"], { toString: () => "ended" }]) {
+    for (const detail of [{ ...fixed, warning: invalid }, { ...fixed, line: invalid }]) {
+      const failure = copy(detail);
+      assert.deepEqual(failure.stderrDetail, base);
+      assert.doesNotMatch(failure.message + JSON.stringify(failure), /비공개|__proto__|constructor|toString/);
+    }
+  }
+  assert.deepEqual(copy({ ...fixed, warning: "cleanup" }).stderrDetail, base);
+  assert.deepEqual(copy(Object.assign(Object.create(fixed), base)).stderrDetail, base);
+  assert.equal(copy(Object.create(fixed)).stderrDetail, undefined);
 });
 
 test("T02-B | BUG-013 세부 분류에 외부 값·상속 이름·부가 필드를 전달할 수 없다", () => {

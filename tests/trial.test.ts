@@ -254,6 +254,35 @@ test("T02-B | BUG-013 병렬 모의 시험은 세 신호를 구분하고 첫 원
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test("T02-B | BUG-013 초기 경고는 양쪽을 멈추고 응답 사건 전의 수신 여부만 알려 준다", async () => {
+  for (const [stdout, stage, label] of [
+    ["", "none", "표준 출력 수신 전"],
+    ['{"type":"thread.started","thread_id":"비공개"}', "bytes", "표준 출력 수신 후 응답 사건 확인 전"],
+  ] as const) {
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "claude") return { ...output("늦은 결과"), waitMs: 500 };
+      return { chunks: [
+        { channel: "stdout", data: stdout },
+        { channel: "stderr", data: "WARNING: This thread is configured to ask a human for approval.\n비공개" },
+        { channel: "stderr", data: "billing" },
+      ], waitMs: 2, exitCode: 0 };
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "unexpected");
+    assert.equal(report.origin, "stderr");
+    assert.deepEqual(report.stderrDetail, { kind: "warning", stage, warning: "approval", line: "ended" });
+    assert.ok(report.message.startsWith("Codex "));
+    assert.ok(report.message.endsWith("사용자 승인 정책 경고 · 줄바꿈 확인 · " + label + ") [표준 오류]"));
+    assert.doesNotMatch(JSON.stringify(report), /비공개|thread_id|WARNING|늦은|billing/);
+    assert.equal(report.modelCalls, 2);
+    assert.deepEqual(report.events, []);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+  }
+});
+
 test("T02-B | BUG-013 병렬 초안과 마지막 수정에서 같은 세부 분류를 전달하고 재시도하지 않는다", async () => {
   for (const stopAt of [1, 2]) {
     let calls = 0;

@@ -203,7 +203,8 @@ test("T02-B | BUG-013 Windows 대역은 첫 표준 오류에서 트리 종료와
   };
   await assert.rejects(execute(windowsDriver(trust), command, new AbortController().signal,
     { bytes: 4096, timeoutMs: 1000 }), {
-    code: "unexpected", origin: "stderr", stderrDetail: { kind: "path", stage: "thread" },
+    code: "unexpected", origin: "stderr",
+    stderrDetail: { kind: "path", stage: "thread", warning: "cleanup", line: "open" },
   });
   assert.deepEqual(state.calls.map(call => call.file), [trust.executables.codex, taskkill]);
   assert.deepEqual(state.calls[1]?.args, ["/PID", "4242", "/T", "/F"]);

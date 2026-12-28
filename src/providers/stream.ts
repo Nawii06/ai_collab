@@ -256,6 +256,10 @@ export class CliStream {
   }
 
   write(chunk: Uint8Array): void {
+    // 바이트를 받았어도 UTF-8 문자나 JSON 한 줄이 아직 완성되지 않았을 수 있다.
+    if (this.#strict && this.#provider === "codex" && chunk.byteLength && this.#codexStage === "none") {
+      this.#codexStage = "bytes";
+    }
     this.#decode(chunk);
   }
 
