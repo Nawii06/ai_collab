@@ -1,6 +1,7 @@
 import type { Provider } from "../core/contracts.ts";
 import type { StderrStage } from "./codex-stderr.ts";
 import { rejectedClaudeDetail, type ClaudeDetail, type ClaudeStage } from "./claude-subtype.ts";
+import { checkControlFields, checkRefreshSession, readRefresh, type RefreshSession } from "./claude-startup.ts";
 import { CliFailure } from "./failure.ts";
 import { fixedModels } from "./isolation.ts";
 
@@ -279,6 +280,7 @@ function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage, line:
     if (!isRow(block) || (block.type !== "text" && block.type !== "thinking" && block.type !== "redacted_thinking")) {
       throw CliFailure.unexpected("content_block");
     }
+    checkControlFields(block);
   }
   return "assistant";
 }
@@ -293,6 +295,7 @@ export class CliStream {
   #turnStarted = false;
   #codexStage: StderrStage = "none";
   #claudeStage: ClaudeStage = "none";
+  #refresh: RefreshSession | undefined;
   #complete = false;
   #closed = false;
 
@@ -312,10 +315,21 @@ export class CliStream {
   get codexStage() { return this.#codexStage; }
 
   finish(exitCode: number | null): string {
-    this.#decode();
-    if (exitCode !== 0) throw new CliFailure("exit");
-    if (!this.#complete) throw new CliFailure("incomplete");
-    return this.#answer;
+    try {
+      this.#decode();
+      if (exitCode !== 0) throw new CliFailure("exit");
+      if (this.#refresh && this.#claudeStage === "none") throw CliFailure.unexpected("missing_init");
+      if (!this.#complete) throw new CliFailure("incomplete");
+      return this.#answer;
+    } finally {
+      this.discard();
+    }
+  }
+
+  discard(): void {
+    this.#closed = true;
+    this.#refresh = undefined;
+    this.#pending = this.#answer = "";
   }
 
   #decode(chunk?: Uint8Array): void {
@@ -336,8 +350,7 @@ export class CliStream {
         this.#pending = "";
       }
     } catch (error) {
-      this.#closed = true;
-      this.#pending = this.#answer = "";
+      this.discard();
       if (error instanceof CliFailure) {
         throw CliFailure.copy(error, "stdout");
       }
@@ -364,10 +377,22 @@ export class CliStream {
     if (this.#provider === "codex") this.#codex(row);
     else this.#claude(row);
     if (this.#strict) {
+      // 화면을 그리거나 응답을 보내지 않는다. 한 번만 다음 사건의 초기화를 기다리고 단계는 그대로 둔다.
+      if (this.#provider === "claude" && row.type === "system" && row.subtype === "ui_invalidate") {
+        const notice = readRefresh(row, line);
+        if (notice) {
+          if (this.#refresh || this.#claudeStage !== "none") throw CliFailure.unexpected("refresh_order");
+          this.#refresh = notice;
+          return;
+        }
+      }
       const checked = checkTrialEvent(this.#provider, row, this.#claudeStage, boundary);
-      // 승인한 단일 턴에는 초기화가 먼저 한 번 있어야 한다. 위에서 첫 위험·미등록 원인을 확정한 뒤 검사한다.
-      if (this.#provider === "claude" && this.#claudeStage === "none" && checked !== "init") {
-        throw CliFailure.unexpected("missing_init");
+      if (this.#provider === "claude") {
+        checkControlFields(row, checked === "init");
+        if (isRow(row.message)) checkControlFields(row.message);
+        if (isRow(row.rate_limit_info)) checkControlFields(row.rate_limit_info);
+        if (this.#claudeStage === "none" && checked !== "init") throw CliFailure.unexpected("missing_init");
+        if (this.#refresh) checkRefreshSession(this.#refresh, row, checked === "init");
       }
       if (checked) this.#claudeStage = checked;
     }

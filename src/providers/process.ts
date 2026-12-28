@@ -108,6 +108,7 @@ export async function execute(
   function stop(error: CliFailure) {
     if (failure || closed) return;
     failure = error;
+    stream.discard();
     controller.abort();
     if (purpose === "model" && (isRisk(error) || (strict && error.code !== "cancelled"))) {
       try { driver.onRisk?.(CliFailure.copy(error), provider); }
@@ -163,6 +164,7 @@ export async function execute(
     throw failure ?? (error instanceof CliFailure ? error : new CliFailure("process"));
   } finally {
     closed = true;
+    stream.discard();
     for (const chunk of authOutput) chunk.fill(0);
     for (const chunk of stderr) chunk.fill(0);
     clearTimeout(timer);

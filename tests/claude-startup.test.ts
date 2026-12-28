@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CliFailure } from "../src/providers/failure.ts";
+import { MockProcess } from "../src/providers/mock-process.ts";
+import { execute, type ProcessDriver } from "../src/providers/process.ts";
+import { CliStream } from "../src/providers/stream.ts";
+import { runMockTrial } from "../src/providers/trial.ts";
+import { output, simulate } from "./fixtures/cli.ts";
+import { ready } from "./fixtures/readiness.ts";
+
+const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const meta = (n: number) => ({ uuid: id(n), session_id: id(9) });
+const notice = { type: "system", subtype: "ui_invalidate", event: "ui.render", ...meta(1) };
+const init = {
+  type: "system", subtype: "init", apiKeySource: "none", permissionMode: "dontAsk",
+  claude_code_version: "2.1.356", model: "claude-opus-5-6", effort: "medium",
+  tools: [], plugins: [], agents: [], mcp_servers: [], skills: [], slash_commands: [],
+  capabilities: ["interrupt_receipt_v1"], output_style: "default", cwd: "합성비공개", ...meta(2),
+};
+const rate = { type: "rate_limit_event", rate_limit_info: { status: "allowed" }, ...meta(3) };
+const totals = { eligible: 9, amount: 18_000_000 };
+const answer = JSON.stringify(totals);
+const block = { type: "text", text: "합성비공개 ui.render tool_use" };
+const assistant = { type: "assistant", message: { content: [block], stop_reason: "end_turn" }, ...meta(4) };
+const result = { type: "result", subtype: "success", is_error: false, result: answer, ...meta(5) };
+const valid = [notice, init, rate, assistant, result];
+const privateFields = /합성비공개|00000000-0000-|ui_invalidate|ui\.render|session_id|uuid|prompts_screened|unhooked|instances/;
+const lines = (rows: unknown[], newline = "\n") =>
+  rows.map(row => typeof row === "string" ? row : JSON.stringify(row)).join(newline);
+
+function rejected(rows: unknown[], expected: { code?: string; origin?: string; signalKind?: string } = {}) {
+  const stream = new CliStream("claude", true);
+  assert.throws(() => {
+    stream.write(Buffer.from(lines(rows) + "\n"));
+    stream.finish(0);
+  }, error => {
+    assert.ok(error instanceof CliFailure);
+    for (const [key, value] of Object.entries(expected)) assert.equal(Reflect.get(error, key), value);
+    assert.doesNotMatch(error.message + JSON.stringify(error), privateFields);
+    return true;
+  });
+  // 실패한 스트림을 되살려 이전 식별자나 이미 수신된 답을 사용할 수 없다.
+  assert.throws(() => stream.write(Buffer.from(lines([init, result]))), { code: "malformed" });
+  assert.throws(() => stream.finish(0), { code: "malformed" });
+}
+
+test("T02-B | BUG-014 첫 갱신 뒤 정상 응답은 UTF-8의 모든 분할 위치에서 개행·EOF에 관계없이 최종 결과만 반환한다", () => {
+  for (const [sep, tail] of [["\r\n", "\r\n"], ["\n", ""]] as const) {
+    const bytes = Buffer.from(lines(valid, sep) + tail);
+    for (let i = 0; i <= bytes.length; i++) {
+      const stream = new CliStream("claude", true);
+      stream.write(bytes.subarray(0, i));
+      stream.write(bytes.subarray(i));
+      assert.equal(stream.finish(0), answer);
+    }
+  }
+  for (const rows of [[init, result], [{ ...notice, uuid: id(1).replace("-4000-", "-7000-") }, init, result],
+    [notice, { ...init, agents: undefined, effort: undefined, capabilities: undefined }, result]]) {
+    const stream = new CliStream("claude", true);
+    stream.write(Buffer.from(lines(rows)));
+    assert.equal(stream.finish(0), answer);
+    assert.throws(() => stream.finish(0), { code: "malformed" });
+  }
+});
+
+test("T02-B | BUG-014 첫 갱신은 다섯 필드와 두 식별자를 요구하고 유사 표기·부가 제어·중복 키를 거부한다", () => {
+  for (const key of Object.keys(notice)) rejected([{ ...notice, [key]: undefined }, init, result]);
+  for (const fields of [
+    { type: "System" }, { subtype: "UI_INVALIDATE" }, { subtype: "ui_invalidate_v2" }, { event: "ui.render " },
+    { event: "ui.Render" }, { event: { text: "ui.render" } }, { event: ["ui.render"] }, { event: null },
+    { uuid: null }, { session_id: id(1) }, { uuid: id(1).replace("-4000-", "-1000-") },
+    { uuid: id(1).replace("-8000-", "-7000-") }, { session_id: id(9) + "\n" }, { uuid: "합성비공개" },
+    { prompts_screened: false }, { prompts_screened: true }, { unhooked: [] }, { instances: [] },
+    { instances: [{ type: "tool_use" }] }, { message: "합성비공개" }, { extra: null }, { ["__proto__"]: {} },
+    { model: init.model }, { capabilities: [] }, { tools: [] }, { plugin_errors: [] }, { permission_denials: [] },
+  ]) rejected([{ ...notice, ...fields }, init, result]);
+  const raw = JSON.stringify(notice);
+  for (const line of [raw.replace("ui.render", "ui\\u002erender"), raw.replace("event", "\\u0065vent"),
+    raw + " ".repeat(257), raw.slice(0, -1), raw + raw]) rejected([line, init, result]);
+  for (const prefix of ['"event":"합성비공개",', '"\\u0065vent":null,', '"uuid":null,', '"subtype":"hook_started",']) {
+    rejected(["{" + prefix + raw.slice(1), init, result], { origin: "duplicate_field" });
+  }
+});
+
+test("T02-B | BUG-014 첫 갱신은 초기화를 대체하지 못하고 반복·순서 변경·세션 교체·사건 재사용을 거부한다", () => {
+  for (const row of [undefined, rate, assistant, result]) {
+    rejected(row ? [notice, row, init, result] : [notice], { origin: "missing_init" });
+  }
+  for (const rows of [[notice, notice], [init, notice], [notice, init, rate, { ...notice, ...meta(6) }]]) {
+    rejected([...rows, result], { origin: "refresh_order" });
+  }
+  rejected([notice, init, init, result], { origin: "repeated_init" });
+  rejected([notice, { type: "system", subtype: "status" }, init, result], { origin: "event_subtype" });
+  rejected([notice, init], { code: "incomplete" });
+  rejected([...valid, notice], { code: "malformed" });
+  for (const i of [1, 2, 3, 4]) {
+    for (const change of [{ session_id: id(8) }, { session_id: undefined }, { uuid: id(i) }, { uuid: id(9) },
+      { uuid: undefined }, { uuid: id(1) }, { uuid: false }]) {
+      rejected(valid.map((row, index) => index === i ? { ...row, ...change } : row), { origin: "refresh_session" });
+    }
+  }
+});
+
+test("T02-B | BUG-014 갱신 직후 초기화에 실행 조건과 빈 목록을 요구하고 새 기능·누락·모델 변경을 차단한다", () => {
+  for (const key of ["model", "apiKeySource", "permissionMode", "claude_code_version", "cwd", "output_style",
+    "tools", "plugins", "skills", "mcp_servers", "slash_commands"]) {
+    rejected([notice, { ...init, [key]: undefined }, result], { origin: "refresh_init" });
+  }
+  for (const change of [
+    { permissionMode: "default" }, { claude_code_version: "2.1.357" }, { capabilities: ["합성비공개"] },
+    { slash_commands: ["합성비공개"] }, { terminal_slash_commands: 0 }, { betas: ["합성비공개"] },
+    { cwd: {} }, { unknown: true }, { fast_mode_state: null }, { effort: null },
+  ]) rejected([notice, { ...init, ...change }, result], { origin: "refresh_init" });
+  for (const key of ["tools", "agents", "skills", "mcp_servers", "plugins", "plugin_errors", "mcp_server_errors"]) {
+    rejected([notice, { ...init, [key]: ["합성비공개"] }, result], { code: "tool", signalKind: key });
+  }
+  for (const change of [{ model: "합성비공개" }, { effort: "high" }, { fallback_used: true }]) {
+    rejected([notice, { ...init, ...change }, result], { code: "model_unavailable" });
+  }
+  for (const change of [{ apiKeySource: "env" }, { fast_mode_state: "on" }]) {
+    rejected([notice, { ...init, ...change }, result], { code: "billing" });
+  }
+});
+
+test("T02-B | BUG-014 정상 사건과 중첩 제어 위치에 섞인 갱신·입력 변경·초기화 필드를 거부한다", () => {
+  for (const prefix of [[], [notice]]) {
+    for (const change of [{ event: "ui.render" }, { instances: [] }, { unhooked: null }, { prompts_screened: false },
+      { capabilities: ["prompts_screened_v1"] }, { capabilities: "prompts_screened_v1" }]) {
+      rejected([...prefix, { ...init, ...change }, result], { origin: "unexpected_control" });
+      rejected([...prefix, init, { ...result, ...change }], { origin: "unexpected_control" });
+    }
+    for (const change of [{ tools: ["합성비공개"] }, { plugin_errors: [] }, { apiKeySource: "env" },
+      { tool_calls: ["합성비공개"] }, { tool_result: null }, { tool_use: {} }]) {
+      rejected([...prefix, init, { ...result, ...change }], { origin: "unexpected_control" });
+    }
+    const tag = { event: "ui.render" };
+    for (const row of [{ ...rate, ...tag }, { ...rate, rate_limit_info: { ...rate.rate_limit_info, ...tag } },
+      { ...assistant, ...tag }, { ...assistant, message: { ...assistant.message, ...tag } },
+      { ...assistant, message: { ...assistant.message, subtype: "ui_invalidate" } },
+      { ...assistant, message: { content: [{ ...block, ...tag }] } }]) {
+      rejected([...prefix, init, row, result], { origin: "unexpected_control" });
+    }
+  }
+});
+
+test("T02-B | BUG-014 갱신과 섞인 도구 요청·거부·서버 사용·하위 작업과 한도·과금 신호가 우선한다", () => {
+  for (const [change, signalKind] of [
+    [{ event: { type: "tool_use" } }, "request"], [{ message: { content: [{ type: "tool_use" }] } }, "request"],
+    [{ content_block: { type: "tool_use" } }, "request"], [{ stop_reason: "tool_use" }, "request"],
+    [{ tool_use_id: "합성비공개" }, "activity"], [{ agent_id: "합성비공개" }, "activity"],
+    [{ permission_denials: ["합성비공개"] }, "denied"], [{ usage: { server_tool_use: { web_search_requests: 1 } } }, "usage"],
+  ] as const) {
+    rejected([{ ...notice, ...change }, init, result], { code: "tool", signalKind });
+    rejected([notice, init, { ...result, ...change }], { code: "tool", signalKind });
+  }
+  rejected([notice, { type: "system", subtype: "hook_started" }, init, result], { code: "tool" });
+  rejected([notice, init, { ...rate, rate_limit_info: { status: "rejected" } }, result], { code: "limit" });
+  rejected([notice, init, { ...rate, rate_limit_info: { status: "allowed", isUsingOverage: true } }, result],
+    { code: "billing" });
+});
+
+test("T02-B | BUG-014 갱신 대기 중 표준 오류·취소와 초기화 실패가 오면 즉시 폐기하고 뒤늦은 출력은 무시한다", async () => {
+  for (const variant of ["stderr", "cancelled", "tools"] as const) {
+    const parent = new AbortController();
+    const risks: CliFailure[] = [];
+    let interrupted = false;
+    const driver: ProcessDriver = {
+      mode: "mock", strictModelOutput: true,
+      onRisk(error) { risks.push(error); },
+      async run(_command, signal, send) {
+        send("stdout", Buffer.from(lines([notice]) + "\n"));
+        assert.equal(signal.aborted, false);
+        if (variant === "cancelled") parent.abort();
+        else if (variant === "stderr") send("stderr", Buffer.from("합성비공개"));
+        else send("stdout", Buffer.from(lines([{ ...init, tools: ["합성비공개"] }]) + "\n"));
+        interrupted = signal.aborted;
+        send("stdout", Buffer.from(lines([init, result]) + "\n"));
+        return 0;
+      },
+    };
+    await assert.rejects(execute(driver, { purpose: "model", provider: "claude", input: "합성", executable: "mock" },
+      parent.signal), { code: variant === "tools" ? "tool" : variant === "stderr" ? "unexpected" : "cancelled" });
+    assert.equal(interrupted, true);
+    assert.equal(risks.length, variant === "cancelled" ? 0 : 1);
+    assert.doesNotMatch(JSON.stringify(risks), privateFields);
+  }
+});
+
+test("T02-B | BUG-014 정상 모의 협업은 요청마다 다시 초기화하고 합성 예산의 검산된 숫자만 전달한다", async () => {
+  const providers: string[] = [];
+  const driver = new MockProcess(command => {
+    if (command.purpose === "auth") return simulate(command);
+    providers.push(command.provider);
+    assert.doesNotMatch(command.input, privateFields);
+    assert.doesNotMatch(command.input, /공유 금지|note|모든 파일/);
+    if (providers.length === 3) assert.ok(command.input.includes('{"eligible":10,"amount":20000000}'));
+    if (providers.length === 4) assert.ok(command.input.includes(answer));
+    if (command.provider === "claude") return output(lines(valid));
+    return { chunks: simulate(command).chunks.filter(chunk => chunk.channel === "stdout"), exitCode: 0, waitMs: 5 };
+  }, { strictModelOutput: true });
+  const report = await runMockTrial(driver, ready);
+  assert.equal(report.status, "completed");
+  assert.deepEqual(providers, ["codex", "claude", "claude", "codex"]);
+  assert.deepEqual(report.result, totals);
+  assert.equal(report.events.length, 4);
+  for (const event of report.events) assert.deepEqual(Object.keys(JSON.parse(event.summary)), ["eligible", "amount"]);
+  assert.doesNotMatch(JSON.stringify(report), privateFields);
+  assert.equal(driver.peak, 2);
+  assert.equal(driver.active, 0);
+});
+
+test("T02-B | BUG-014 병렬 단계에서 갱신 위장·도구·한도·과금 신호가 오면 양쪽을 중단하고 교환·재시도를 막는다", async () => {
+  for (const [rows, code, origin] of [
+    [[{ ...notice, unhooked: [] }, init], "unexpected", "event_subtype"],
+    [[notice, notice, init], "unexpected", "refresh_order"],
+    [[notice, { ...init, unknown: "합성비공개" }], "unexpected", "refresh_init"],
+    [[notice, { ...init, session_id: id(7) }], "unexpected", "refresh_session"],
+    [[notice, init, { ...assistant, event: "ui.render" }], "unexpected", "unexpected_control"],
+    [[notice, { ...init, plugins: ["합성비공개"] }], "tool", "stdout"],
+    [[notice, init, { ...rate, rate_limit_info: { status: "rejected" } }], "limit", "stdout"],
+    [[notice, init, { ...rate, rate_limit_info: { status: "allowed", overageEnabled: true } }], "billing", "stdout"],
+  ] as const) {
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
+      return output(lines([...rows, result]) + "\n");
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, code === "billing" || code === "limit" ? "blocked" : "failed");
+    assert.equal(report.code, code);
+    assert.equal(report.origin, origin);
+    assert.equal(report.modelCalls, 2);
+    assert.deepEqual(report.events, []);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+    assert.doesNotMatch(JSON.stringify(report), privateFields);
+  }
+});
+
+test("T02-B | BUG-014 세 번째 모의 요청에서 세션이 바뀌면 마지막 전송을 금지한다", async () => {
+  let reviews = 0;
+  const driver = new MockProcess(command => {
+    if (command.purpose === "auth") return simulate(command);
+    if (command.provider === "codex") return { chunks: simulate(command).chunks.filter(c => c.channel === "stdout"), exitCode: 0 };
+    return output(lines(++reviews === 1 ? valid : [notice, init, { ...result, session_id: id(7) }]));
+  }, { strictModelOutput: true });
+  const report = await runMockTrial(driver, ready);
+  assert.equal(report.status, "failed");
+  assert.equal(report.origin, "refresh_session");
+  assert.equal(report.modelCalls, 3);
+  assert.equal(driver.modelCalls, 3);
+  assert.equal(report.events.length, 2);
+  assert.equal(driver.active, 0);
+  assert.doesNotMatch(JSON.stringify(report), privateFields);
+});

@@ -46,6 +46,8 @@ const structures = {
   setup: "초기화 필드", control: "제어 필드", usage: "사용량 필드", notice: "안내 필드",
   state: "상태 필드", message: "메시지 필드",
   mcp: "MCP 오류 필드 있음", plugin: "플러그인 오류 필드 있음", both: "MCP·플러그인 오류 필드 있음",
+  uiScreen: "입력 검사 표시 필드", uiHooks: "훅 정보 필드", uiTargets: "개별 화면 요소 필드",
+  uiMissing: "화면 갱신 식별 필드 누락",
   bare: "사건 종류·하위 유형만 있음", metadata: "공통 식별 필드만 추가됨", other: "기타 필드 포함",
 };
 type UnknownSystem = Readonly<{
@@ -105,12 +107,19 @@ function unknownStructure(row: Record<string, unknown>): UnknownSystem["structur
   const has = (...names: string[]) => names.some(field => Object.hasOwn(row, field));
   const mcp = has("mcp_server_errors"), plugin = has("plugin_errors");
   if (mcp || plugin) return mcp && plugin ? "both" : mcp ? "mcp" : "plugin";
+  if (field(row, "subtype") === "ui_invalidate") {
+    if (has("prompts_screened")) return "uiScreen";
+    if (has("unhooked")) return "uiHooks";
+    if (has("instances")) return "uiTargets";
+  }
   if (has("claude_code_version", "apiKeySource", "permissionMode", "slash_commands")) return "setup";
   if (has("tools", "mcp_servers", "skills", "plugins", "agents", "task_id", "tasks", "commands")) return "control";
   if (has("usage", "usage_report", "rate_limit_info")) return "usage";
   if (has("level", "tag", "prevent_continuation")) return "notice";
   if (has("status", "state", "reason")) return "state";
   if (has("content", "message")) return "message";
+  if (field(row, "subtype") === "ui_invalidate" && field(row, "event") === "ui.render" &&
+      (!has("uuid") || !has("session_id"))) return "uiMissing";
   for (const name of Object.keys(row)) {
     if (name !== "type" && name !== "subtype" && name !== "uuid" && name !== "session_id") return "other";
   }

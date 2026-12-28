@@ -138,9 +138,12 @@ test("T02-B | BUG-014 미등록 첫 사건의 최상위 구조만 구분하고 �
   assert.equal(classify(), "plugin");
 });
 
-test("T02-B | BUG-014 시작 사건 후보는 정확한 이름과 표시만 대조하고 이후 초기화가 와도 거부한다", () => {
+test("T02-B | BUG-014 불완전하거나 미등록인 시작 사건은 이후 초기화가 와도 거부한다", () => {
   for (const [subtype, fields, topic, structure] of [
-    ["ui_invalidate", { event: "ui.render", instances: [{ instance_id: "합성비공개" }] }, "render", "other"],
+    ["ui_invalidate", { event: "ui.render", instances: [{ instance_id: "합성비공개" }] }, "render", "uiTargets"],
+    ["ui_invalidate", { event: "ui.render", prompts_screened: false }, "render", "uiScreen"],
+    ["ui_invalidate", { event: "ui.render", unhooked: [] }, "render", "uiHooks"],
+    ["ui_invalidate", { event: "ui.render" }, "render", "uiMissing"],
     ["ui_invalidate", { event: "ui.render " }, "invalidate", "other"],
     ["ui_invalidate", {}, "invalidate", "bare"],
     ["ui_invalidate", { event: { text: "ui.render" } }, "invalidate", "other"],
