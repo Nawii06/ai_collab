@@ -17,7 +17,7 @@
 1. 신뢰한 설치 경로와 버전을 먼저 확인한다. 작업 폴더에서 동명 파일을 찾지 않는다. Windows에서는 검증된 실행 파일을 `spawn`과 `shell: false`로 실행한다. `.cmd`·`.ps1`만 발견되면 임의 셸 실행으로 우회하지 않는다.
 2. 고정 인수 배열을 쓰고 사용자 입력은 표준 입력으로만 보낸다. 자식 환경은 필수 OS 변수와 검증한 경로로 재구성한다. 부모 환경 전체, API 키·토큰·서버 재지정·`NODE_OPTIONS`는 전달하지 않는다. 비밀값을 읽어 진단 로그에 남기지 않는다.
 3. 두 CLI의 전용 프로필과 임시 작업 폴더는 서로 겹치지 않게 둔다. 제공자별로 `HOME`·`USERPROFILE`과 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`을 지정한다. 작업 폴더 상위의 저장소·자동 지침, 프로필의 자동 설정과 알려진 관리 설정 파일은 내용 없이 존재 여부만 검사한다. 금지 항목이 있거나 확인에 실패하면 실행을 막는다.
-4. Codex는 빈 Git 작업 공간을 검증하고 모델 요청에 읽기 전용 샌드박스와 `--ignore-user-config`를 적용한다. `agents.enabled=false`와 다중 에이전트 기능 차단을 함께 지정한다. 계정 대조는 `app-server --stdio`에서 `account/read`로 끝낸다. 구독 점검은 계정 검증 뒤 `model/list`와 `account/rateLimits/read`만 추가한다. 실제 계정으로 `config/read`를 실행하지 않는다.
+4. Codex는 빈 Git 작업 공간을 검증하고 모델 요청에 읽기 전용 샌드박스와 `--ignore-user-config`를 적용한다. `exec`에는 `--web-search disabled`와 `--no-subagents`를, 로그인·조회에는 `web_search="disabled"`와 `agents.enabled=false`를 적용한다. 양쪽 모두 다중 에이전트 기능도 차단한다. 모델 실행 시 추론 강도는 `--effort ultra`로 고정한다. 세 전용 옵션과 같은 키의 `-c` 설정을 중복하지 않는다. 계정 대조는 `app-server --stdio`에서 `account/read`로 끝낸다. 구독 점검은 계정 검증 뒤 `model/list`와 `account/rateLimits/read`만 추가한다. 실제 계정으로 `config/read`를 실행하지 않는다.
 5. Claude는 안전 모드, 엄격한 MCP 검사와 빈 설정 출처를 사용한다. [고정 옵션](src/providers/isolation.ts)으로 도구 전체를 거부하고 한 턴만 허용한다. [격리 환경](src/providers/windows.ts)에서 하위 에이전트, 분기 실행, 보조 모델, 백그라운드 작업, Fast와 자동 대체를 차단한다. 구독 로그인을 쓰지 않는 `--bare`는 제외한다.
 6. 출력 크기와 실행 시간을 제한한다. 종료 코드와 최종 이벤트를 함께 확인한다. 취소·시간 초과 시 해당 작업의 자식 프로세스 트리만 종료하고 늦게 들어온 이벤트는 무시한다.
 

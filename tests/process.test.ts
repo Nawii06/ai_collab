@@ -191,7 +191,11 @@ const approvalWarning = "WARNING: This thread is configured to ask a human for a
 test("T02-B | BUG-013 첫 경고의 문구·형식·줄 경계를 고정값으로만 보고한다", async () => {
   for (const [first, warning, line] of [
     [approvalWarning + "\r\n비공개", "approval", "ended"],
-    ["Warning: -c/--config for fixture_key is deprecated. Set fixture_key in config.toml.", "server_option", "open"],
+    ["Warning: -c/--config for fixture_key is deprecated. Set fixture_key in config.toml.", "other_option", "open"],
+    ["Warning: -c/--config for web_search.extra is deprecated.\n", "other_option", "ended"],
+    ["Warning: -c/--config for agents.enabled is deprecated", "direct", "open"],
+    ["Warning: -c/--config for model_reasoning_effort is deprecated.fixture", "direct", "open"],
+    ["Warning: -c/--config for constructor is deprecated.", "other_option", "open"],
     ["WARNING: OTel headers helper failed; telemetry is not being exported: 비공개", "otel_headers", "open"],
     ["Warning: no last agent message; wrote empty content to C:\\private\\fixture", "last_message", "open"],
     ["WARNING:", "label", "open"],
@@ -288,6 +292,7 @@ test("T02-B | BUG-013 중단 알림에서 정규식의 마지막 입력과 캡�
 test("T02-B | BUG-013 위험 신호는 조각 전체에서 우선하며 다른 실행 경로에 세부 분류를 붙이지 않는다", async () => {
   for (const [provider, strict, data, code] of [
     ["codex", true, "warning: " + "x".repeat(1024) + "\n추가 결제", "billing"],
+    ["codex", true, "Warning: -c/--config for web_search is deprecated.\n추가 결제", "billing"],
     ["codex", true, approvalWarning + "\nHTTP 429 billing", "limit"],
     ["codex", true, approvalWarning + " unauthorized", "expired"],
     ["claude", true, approvalWarning, "unexpected"],

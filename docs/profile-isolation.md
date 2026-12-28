@@ -70,16 +70,25 @@ powershell.exe -NoProfile -NonInteractive -File scripts/claude-plugin-record.ps1
 
 ## 하위 에이전트와 추가 사용 차단
 
-- **Codex**는 GPT-6.3 Astra와 Ultra를 유지한다. [하위 에이전트 설정](https://learn.chatgpt.com/docs/agent-configuration/subagents)인 `agents.enabled=false`와 `multi_agent`, `multi_agent_v2`, 동적 도구 차단을 함께 지정한다. Fast·Ultrafast, 브라우저, 셸 도구, 훅, 앱과 플러그인도 끈다. [격리 검사](../src/providers/isolation.ts)는 새 빈 프로필에서만 [공식 설정 조회](https://developers.openai.com/codex/app-server/)와 기능 목록을 대조한다.
+- **Codex**는 GPT-6.3 Astra와 Ultra를 유지한다. 모델 실행에는 `--no-subagents`를, 로그인과 조회에는 `agents.enabled=false`를 지정한다. 두 경로 모두 `multi_agent`, `multi_agent_v2`, 동적 도구, Fast·Ultrafast, 브라우저, 셸 도구, 훅, 앱과 플러그인을 차단한다. [격리 검사](../src/providers/isolation.ts)는 새 빈 프로필에서만 [공식 설정 조회](https://developers.openai.com/codex/app-server/)와 기능 목록을 대조한다.
 - **Claude Code**는 [Pro 기본 모델](https://code.claude.com/docs/en/model-config)인 `claude-opus-5-6`과 `medium`을 선택 대상으로 고정한다. [비대화형 실행 환경](https://code.claude.com/docs/en/env-vars)에서 `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`, `CLAUDE_CODE_FORK_SUBAGENT=0`을 지정한다. 보조 모델, 진행 요약, 예약·백그라운드 작업, 워크플로, 번들 스킬, 자동 지침, Fast, 모델 대체와 자동 재시도도 제한한다. [실행 옵션](https://code.claude.com/docs/en/cli-reference)으로 `--tools ""`, `--disallowedTools "*"`, `--max-turns 1`과 추가 권한 요청 차단을 적용한다. 빈 프로필의 상태 조회는 인수 인식만 확인한다. 모델 실행 중의 효과는 별도 승인 후 검증한다.
 - **공통**으로 위임·도구 사용, 고정 모델이나 강도 변경, Fast·추가 사용, 한도 소진 또는 추가 턴을 나타내는 [응답 신호](../src/providers/stream.ts)를 감지하면 결과와 후속 전달을 보류한다. 본문에 나온 용어와 사용액 추정치는 결제 신호로 처리하지 않는다. 신호가 없다고 미청구가 입증되지는 않는다.
 
 ### Codex 0.180.0-alpha.5.1 확인 기준
 
 1. Windows 서명 검사 후 `--version`의 제품명과 빌드 전체를 한 줄로 비교한다. 줄 끝의 개행만 생략할 수 있다. 부분 버전, 추가 행, 경고, 다른 제품명 또는 표준 오류가 있으면 중단한다. 전용 프로필 검사와 빈 홈 시험에 같은 기준을 적용한다.
-2. [Windows 시험](../tests/isolation.win.mjs)은 모의 실행과 분리한다. 실제 모델 명령을 시작하지 않고 도움말과 인수 배열을 대조한다. 같은 격리 옵션을 사용해 빈 홈에서 `config/read`와 `features list`를 확인한다. 모델·강도, 별도 처리 등급 없음, 읽기 전용, 권한 요청 금지, 로그인 셸 금지, 검색·MCP·지침·스킬 차단과 기능 설정 50개의 `false`를 검사한다.
+2. [Windows 시험](../tests/isolation.win.mjs)은 모델 명령을 시작하지 않고 `help exec`의 세 전용 옵션 선언과 검색 비활성 값, 앱이 구성한 전체 인수를 대조한다. 빈 홈의 `config/read`와 `features list`는 조회용 인수로 검사한다. 모델·강도, 별도 처리 등급 없음, 읽기 전용, 권한 요청 금지, 로그인 셸 금지, 검색·MCP·지침·스킬 차단과 기능 설정 50개의 `false`를 확인한다.
 3. 이 빌드의 [실행 기능 처리](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/core/src/config/managed_features.rs#L219-L223)는 관리 정책이 없으면 내부 실행 백엔드 `unified_exec`를 활성화한다. 기존 차단 인수와 설정값 `false` 검사는 유지한다. 기능 목록에서는 이 빌드의 백엔드 상태와 나머지 49개 항목의 비활성을 따로 검사한다. [명령 도구 등록 코드](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/core/src/tools/spec_plan.rs#L1443-L1458)와 [공식 회귀 시험](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/core/src/tools/spec_plan_tests.rs#L1175-L1215)에 따르면 `shell_tool=false`이면 명령 실행과 표준 입력 도구를 등록하지 않는다. `unified_exec_tty`와 추가 실행 도구도 꺼져야 한다.
 4. 누락·중복·형식 오류, 미확인 활성 기능이나 설정 변화가 있으면 검증을 중단한다. 빈 홈에서 관측한 기본 활성 기능은 버전 대조에만 쓴다. 모델 출력의 도구 사건이나 위임 요청은 계속 차단한다. `features list`에서 지원하지 않는 `--strict-config`는 사용하지 않는다. 관리 정책을 바꾸지 않는다.
+
+| 설정 | 새 로컬 `exec` 요청 | 빈 홈의 조회용 설정 |
+|---|---|---|
+| 검색 | `--web-search disabled` | `web_search="disabled"` |
+| 하위 에이전트 | `--no-subagents` | `agents.enabled=false` |
+| 모델 | `--model gpt-6.3-astra` | `model="gpt-6.3-astra"` |
+| 추론 강도 | `--effort ultra` | `model_reasoning_effort="ultra"` |
+
+해당 빌드의 [대화 설정 처리](https://github.com/openai/codex/blob/rust-v0.180.0-alpha.5.1/codex-rs/utils/cli/src/conversation_flag.rs#L24-L56)는 같은 키의 기존 `-c` 지정이 남으면 경고할 수 있다. `exec`에서는 위 네 값을 전용 옵션으로만 지정한다. 모델·강도는 로그인과 단순 계정 대조 인수에는 넣지 않는다. [모의 미리보기](../src/providers/preferences.ts)도 모델·강도만 치환하며 두 차단 옵션은 유지한다.
 
 이 검사는 모델 실행 도중의 동작, 실제 구독 자격, 과금 여부를 확인하지 않는다. 다른 빌드가 선택되면 버전 숫자만 교체하지 말고 출처와 해당 버전의 기능 적용 방식부터 확인한다.
 

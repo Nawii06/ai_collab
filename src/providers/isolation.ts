@@ -49,15 +49,36 @@ const knownActive = new Set([
   "unified_image_budget", "untrusted_as_tool_output", "worktrees", "write_stdin_approval",
 ]);
 
-export function codexIsolation(): string[] {
+// exec 전용 옵션을 로그인·계정 조회에 넘기거나, 같은 키를 -c로 다시 지정하지 않는다.
+export function codexIsolation(target: "control" | "exec" = "control"): string[] {
+  const search = target === "exec" ? ["--web-search", "disabled"] : ["-c", 'web_search="disabled"'];
+  const agents = target === "exec" ? ["--no-subagents"] : ["-c", "agents.enabled=false"];
   return [
     ...disabledFeatures.flatMap(feature => ["--disable", feature]),
     "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", "allow_login_shell=false",
-    "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
+    ...search, "-c", "project_doc_max_bytes=0",
     "-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false",
-    "-c", "agents.enabled=false", "-c", "mcp_servers={}",
+    ...agents, "-c", "mcp_servers={}",
     "-c", "analytics.enabled=false", "-c", "check_for_update_on_startup=false",
   ];
+}
+
+// help exec의 옵션 선언만 인정한다. 설명문이나 다른 옵션의 값 목록은 근거가 아니다.
+export function codexExecHelpProblem(help: string): string | null {
+  const blocks = help.split(/\r?\n(?=[ \t]*(?:-\w,\s+)?--[a-z])/);
+  for (const [flag, declaration, label] of [
+    ["--web-search", "--web-search <MODE>", "웹 검색"],
+    ["--no-subagents", "--no-subagents", "하위 에이전트"],
+    ["--effort", "--effort <LEVEL>", "추론 강도"],
+  ] as const) {
+    const [block, duplicate] = blocks.filter(part => part.trimStart().split(/\s+/, 1)[0] === flag);
+    if (!block || duplicate || block.split(/\r?\n/, 1)[0]?.trim() !== declaration) return label;
+    if (flag === "--web-search") {
+      const values = /\[possible values: ([^\]]+)\]/.exec(block)?.[1];
+      if (!values?.split(/,\s*/).includes("disabled")) return label;
+    }
+  }
+  return null;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -131,7 +152,7 @@ export function claudeIsolation(): string[] {
 
 export function codexModelOptions(): string[] {
   const { model, effort } = fixedModels.codex;
-  return ["--model", model, "-c", "model_reasoning_effort=" + JSON.stringify(effort)];
+  return ["--model", model, "--effort", effort];
 }
 
 export function codexSubscriptionOptions(): string[] {

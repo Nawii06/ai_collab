@@ -180,6 +180,35 @@ test("T02-B | 신뢰 설정 누락, 실행 경로·인수 변조, 상위 지침,
   assert.deepEqual(state.removed, []);
 });
 
+test("T02-B | BUG-013 전용 옵션 누락·변조·중복과 구식 설정 재주입을 프로세스 시작 전에 거부한다", async t => {
+  const { state } = sandbox(t);
+  const driver = windowsDriver(trust);
+  const { args } = command;
+  const deny = (changed: string[]) => assert.rejects(
+    driver.run({ ...command, args: changed }, new AbortController().signal, () => {}), { code: "denied" },
+  );
+  for (const [flag, value, altered, legacy] of [
+    ["--web-search", "disabled", ["--web-search", "live"], 'web_search="disabled"'],
+    ["--no-subagents", null, ["--subagents"], "agents.enabled=false"],
+    ["--effort", "ultra", ["--effort", "high"], 'model_reasoning_effort="ultra"'],
+  ] as const) {
+    const start = args.indexOf(flag);
+    assert.ok(start > 0);
+    const option = value === null ? [flag] : [flag, value];
+    const end = start + option.length;
+    assert.deepEqual(args.slice(start, end), option);
+    const before = args.slice(0, start);
+    const after = args.slice(end);
+    await deny([...before, ...after]);
+    await deny([...before, ...altered, ...after]);
+    await deny([...before, ...option, ...option, ...after]);
+    await deny([...before, "-c", legacy, ...after]);
+    await deny([...before, "-c", legacy, ...option, ...after]);
+  }
+  assert.equal(state.calls.length, 0);
+  assert.deepEqual(state.created, []);
+});
+
 test("T02-A | 합산 출력 초과 시 Windows 대역에서 트리 종료와 폴더 회수 후 원래 사유를 반환한다", async t => {
   const { state, child } = sandbox(t);
   state.start = () => {

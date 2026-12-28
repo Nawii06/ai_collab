@@ -37,17 +37,24 @@ test("T02-B | 기존 모델·추론·고정 지침은 GPT 모의 본문과 인�
       assert.deepEqual(command, original);
       continue;
     }
-    assert.deepEqual(base.slice(-5), ["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-"]);
+    assert.deepEqual(base.slice(-5), ["--model", "gpt-6.3-astra", "--effort", "ultra", "-"]);
     assert.deepEqual(original.args, [...base.slice(0, -5), "-"]);
     assert.deepEqual(command.args, [
-      ...original.args.slice(0, -1), "--model", settings.model, "-c", 'model_reasoning_effort="high"', "-",
+      ...original.args.slice(0, -1), "--model", settings.model, "--effort", settings.effort, "-",
     ]);
+    assert.equal(command.args[command.args.indexOf("--web-search") + 1], "disabled");
+    assert.ok(command.args.includes("--no-subagents"));
+    assert.ok(!command.args.some(arg => /^(web_search|agents\.enabled|model_reasoning_effort)=/.test(arg)));
     assert.deepEqual(command.input.split("\n").slice(0, 3), [
       "설명이 필요한 경우 한국어를 사용하세요.", "제공된 근거만 사용하세요.", "제출 전에 계산 결과를 다시 검산하세요.",
     ]);
     assert.ok(command.input.endsWith(original.input));
   }
   assert.doesNotMatch(JSON.stringify(report), /gpt-5|검산하세요|한국어를|reasoning_effort/);
+  const fixed = await preview({ ...defaults, model: "gpt-6.3-astra", effort: "ultra" });
+  for (const command of fixed.seen) {
+    assert.deepEqual(command.args, cliArgs(command.provider, command.purpose));
+  }
   assert.deepEqual((await preview(defaults)).seen, plain.seen);
 });
 
@@ -55,8 +62,8 @@ test("T02-B | 선택한 필드만 사용하고 빠진 항목은 임의로 채우
   for (const patch of [{ model: settings.model }, { effort: settings.effort }, { rules: ["verify"] }]) {
     const { seen } = await preview({ ...defaults, ...patch });
     const command = seen.find(c => c.provider === "codex" && c.purpose === "model")!;
-    assert.equal(command.args.includes("--model"), "model" in patch);
-    assert.equal(command.args.some(arg => arg.startsWith("model_reasoning_effort=")), "effort" in patch);
+    assert.equal(command.args.filter(arg => arg === "--model").length, "model" in patch ? 1 : 0);
+    assert.equal(command.args.filter(arg => arg === "--effort").length, "effort" in patch ? 1 : 0);
     assert.equal(command.input.includes("제출 전에"), "rules" in patch);
   }
 });

@@ -283,6 +283,41 @@ test("T02-B | BUG-013 초기 경고는 양쪽을 멈추고 응답 사건 전의 
   }
 });
 
+test("T02-B | BUG-013 설정 폐기 경고는 첫 줄의 고정 분류만 남기고 상대와 함께 중단한다", async () => {
+  const warn = (key: string) => `Warning: -c/--config for ${key} is deprecated. 비공개\r\n`;
+  for (const [first, warning, label] of [
+    [warn("web_search") + warn("agents.enabled") + warn("model_reasoning_effort"), "search_option", "웹 검색"],
+    [warn("agents.enabled"), "agents_option", "하위 에이전트"],
+    [warn("model_reasoning_effort"), "effort_option", "추론 강도"],
+    [warn("log_dir"), "server_option", "서버"],
+    [warn("forced_login_method"), "server_option", "서버"],
+    [warn("fixture_only") + warn("web_search"), "other_option", "기타"],
+  ] as const) {
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "claude") return { ...output("늦은 결과"), waitMs: 500 };
+      return { chunks: [
+        { channel: "stderr", data: first },
+        { channel: "stdout", data: "늦은 출력" },
+      ], waitMs: 2, exitCode: 0 };
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "unexpected");
+    assert.equal(report.origin, "stderr");
+    assert.deepEqual(report.stderrDetail, { kind: "warning", stage: "none", warning, line: "ended" });
+    assert.ok(report.message.startsWith("Codex "));
+    assert.ok(report.message.includes(label + " 설정 옵션 폐기 예고 · 줄바꿈 확인 · 표준 출력 수신 전"));
+    assert.doesNotMatch(JSON.stringify(report),
+      /Warning:|deprecated|web_search|agents\.enabled|model_reasoning_effort|log_dir|forced_login_method|fixture_only|비공개|늦은/);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(report.modelCalls, 2);
+    assert.deepEqual(report.events, []);
+  }
+});
+
 test("T02-B | BUG-013 병렬 초안과 마지막 수정에서 같은 세부 분류를 전달하고 재시도하지 않는다", async () => {
   for (const stopAt of [1, 2]) {
     let calls = 0;

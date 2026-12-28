@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountQuery, bindAccounts, checkAccount } from "../src/providers/account.ts";
-import { checkedVersions, codexIsolationProblem, matchesCliVersion, subscriptionLogin } from "../src/providers/isolation.ts";
+import {
+  checkedVersions, codexExecHelpProblem, codexIsolationProblem, codexSubscriptionOptions,
+  matchesCliVersion, subscriptionLogin,
+} from "../src/providers/isolation.ts";
 import { CliFailure } from "../src/providers/failure.ts";
 import { MockProcess, type Script } from "../src/providers/mock-process.ts";
 import { cliArgs } from "../src/providers/process.ts";
@@ -186,9 +189,10 @@ test("T02-B | 계정 조회는 초기화·조회만 허용하고 모델 전용 �
     for (const feature of blockedFeatures) {
       assert.equal(args.filter((arg, i) => arg === "--disable" && args[i + 1] === feature).length, 1, feature);
     }
-    for (const setting of ['web_search="disabled"', "project_doc_max_bytes=0", "mcp_servers={}",
+    for (const setting of ["project_doc_max_bytes=0", "mcp_servers={}",
       'sandbox_mode="read-only"', 'approval_policy="never"', "allow_login_shell=false",
-      "skills.bundled.enabled=false", "skills.include_instructions=false", "agents.enabled=false",
+      "skills.bundled.enabled=false", "skills.include_instructions=false",
+      ...(args === model ? [] : ['web_search="disabled"', "agents.enabled=false"]),
       "analytics.enabled=false", "check_for_update_on_startup=false"]) {
       const key = setting.slice(0, setting.indexOf("=") + 1);
       assert.deepEqual(args.filter(arg => arg.startsWith(key)), [setting]);
@@ -202,21 +206,45 @@ test("T02-B | 계정 조회는 초기화·조회만 허용하고 모델 전용 �
   assert.deepEqual(cliArgs("claude", "auth"), accountQuery("claude").args);
   for (const provider of ["codex", "claude"] as const) {
     for (const args of [accountQuery(provider).args, cliArgs(provider, "auth"), subscriptionLogin(provider)]) {
-      assert.ok(!args.some(arg => ["--model", "--effort", "-p", "--print", "--max-turns"].includes(arg)
+      assert.ok(!args.some(arg => ["--model", "--effort", "--web-search", "--no-subagents", "-p", "--print", "--max-turns"].includes(arg)
         || arg.startsWith("model_reasoning_effort=")));
     }
   }
 });
 
-test("T02-B | Codex 모델·추론 강도와 하위 에이전트 차단을 각각 한 번만 지정한다", () => {
+test("T02-B | BUG-013 Codex 모델에만 전용 옵션을 한 번씩 지정하고 조회 경로의 차단값을 유지한다", () => {
   const args = cliArgs("codex", "model");
   assert.deepEqual(args, [
     "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ephemeral",
-    ...cliArgs("codex", "auth").slice(2), "--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-",
+    ...blockedFeatures.flatMap(feature => ["--disable", feature]),
+    "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', "-c", "allow_login_shell=false",
+    "--web-search", "disabled", "-c", "project_doc_max_bytes=0",
+    "-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false",
+    "--no-subagents", "-c", "mcp_servers={}",
+    "-c", "analytics.enabled=false", "-c", "check_for_update_on_startup=false",
+    "--model", "gpt-6.3-astra", "--effort", "ultra", "-",
   ]);
-  assert.equal(args.filter(arg => arg === "--model").length, 1);
-  assert.deepEqual(args.filter(arg => arg.startsWith("agents.enabled=")), ["agents.enabled=false"]);
-  assert.deepEqual(args.filter(arg => arg.startsWith("model_reasoning_effort=")), ['model_reasoning_effort="ultra"']);
+  assert.deepEqual(codexSubscriptionOptions(), [
+    "-c", 'model="gpt-6.3-astra"', "-c", 'model_reasoning_effort="ultra"',
+  ]);
+});
+
+test("T02-B | BUG-013 전용 옵션의 선언·검색 차단값 누락과 잘못된 도움말을 거부한다", () => {
+  const help = [
+    "Options:", "      --web-search <MODE>", "          [possible values: disabled, cached, indexed, live]",
+    "      --no-subagents", "          Disable subagents", "      --effort <LEVEL>", "          Reasoning effort",
+  ].join("\n");
+  assert.equal(codexExecHelpProblem(help), null);
+  assert.equal(codexExecHelpProblem(help.replaceAll("\n", "\r\n")), null);
+  for (const [bad, label] of [
+    [help.replace("--web-search", "--web-search-extra"), "웹 검색"],
+    [help.replace("disabled", "not-disabled"), "웹 검색"],
+    [help.replace("[possible", "--other\n          [possible"), "웹 검색"],
+    [help.replace("--no-subagents", "See --no-subagents"), "하위 에이전트"],
+    [help.replace("--no-subagents", "--no-subagents <BOOL>"), "하위 에이전트"],
+    [help.replace("--effort <LEVEL>", "--effort"), "추론 강도"],
+    [help + "\n      --effort <LEVEL>", "추론 강도"],
+  ] as const) assert.equal(codexExecHelpProblem(bad), label);
 });
 
 test("T02-B | Claude는 Opus 5.6과 중간 추론으로 한 턴만 허용하고 내장 도구·MCP·하위 에이전트를 거부한다", () => {

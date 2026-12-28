@@ -36,7 +36,7 @@ export function preferencePreview(text: string, respond: (command: Command) => S
   const { model, effort, instructions } = decode(text);
   const options: string[] = [];
   if (model) options.push("--model", model);
-  if (effort) options.push("-c", 'model_reasoning_effort="' + effort + '"');
+  if (effort) options.push("--effort", effort);
   const driver = new MockProcess(command => {
     if (command.provider !== "codex" || command.purpose !== "model") return respond(command);
     const expected = [...codexModelOptions(), "-"];

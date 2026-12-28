@@ -29,7 +29,11 @@ const stages = {
 // 기존 유형을 유지하고 경고에서만 고정된 세부 문구와 줄 경계를 함께 표시한다.
 const warnings = {
   approval: { kind: "warning", label: "사용자 승인 정책 경고" },
+  search_option: { kind: "warning", label: "웹 검색 설정 옵션 폐기 예고" },
+  agents_option: { kind: "warning", label: "하위 에이전트 설정 옵션 폐기 예고" },
+  effort_option: { kind: "warning", label: "추론 강도 설정 옵션 폐기 예고" },
   server_option: { kind: "warning", label: "서버 설정 옵션 폐기 예고" },
+  other_option: { kind: "warning", label: "기타 설정 옵션 폐기 예고" },
   otel_headers: { kind: "warning", label: "진단 전송 헤더 도우미 경고" },
   last_message: { kind: "warning", label: "마지막 응답 파일 내용 없음" },
   aliases: { kind: "path", label: "실행 경로 별칭 생성 경고" },
@@ -79,7 +83,18 @@ export function describe(detail: StderrDetail) {
 function warningType(body: string): keyof typeof warnings | undefined {
   if (/^warn(?:ing)?:/i.test(body)) {
     if (/^WARNING: This thread is configured to ask a human for approval\.(?=\s|$)/.test(body)) return "approval";
-    if (/^Warning: -c\/--config for [a-z0-9_.-]{1,64} is deprecated\.(?=\s|$)/.test(body)) return "server_option";
+    // 대화 옵션과 서버 옵션은 같은 접두사를 쓴다. 미리 정한 키만 구분하고 키 자체는 전달하지 않는다.
+    const option = /^Warning: -c\/--config for ([a-z0-9_.-]{1,64}) is deprecated\.(?=\s|$)/.exec(body);
+    if (option) {
+      switch (option[1]) {
+        case "web_search": return "search_option";
+        case "agents.enabled": return "agents_option";
+        case "model_reasoning_effort": return "effort_option";
+        case "log_dir":
+        case "forced_login_method": return "server_option";
+        default: return "other_option";
+      }
+    }
     if (/^WARNING: OTel headers helper failed; telemetry is not being exported:(?=\s|$)/.test(body)) return "otel_headers";
     if (/^Warning: no last agent message; wrote empty content to(?=\s|$)/.test(body)) return "last_message";
     if (/^warning: proceeding, even though we could not create PATH aliases:/i.test(body)) return "aliases";

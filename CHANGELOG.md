@@ -4,6 +4,18 @@
 
 ## 미출시 앱
 
+### 2026-12-28 · BUG-013 Codex 모델 실행 전용 옵션 적용
+
+- [격리 설정](src/providers/isolation.ts)과 [실행기](src/providers/process.ts)에서 모델 실행에 `--web-search disabled`, `--no-subagents`, `--effort ultra`를 사용한다. GPT-6.3 Astra, 다중 에이전트·도구 차단, 경고 즉시 중단을 유지했다. [모의 미리보기](src/providers/preferences.ts)의 강도 지정도 전환했다. 로그인·계정·구독 조회와 Claude 설정은 그대로다.
+- [Windows 격리 검사](tests/isolation.win.mjs), [옵션](tests/isolation.test.ts)·[미리보기](tests/preferences.test.ts)·[인수 변조](tests/windows.test.ts) 시험, [보안 기준](SECURITY.md)과 [격리 문서](docs/profile-isolation.md), [시험 계획](TEST_PLAN.md)을 갱신했다. [진행 대장](PROGRESS.md)과 [이슈](ISSUES.md)에 비로그인 검증 범위를 기록했다. 실제 모델 호출은 없었다.
+- 되돌릴 때는 위 코드와 시험 파일, 관련 문서의 이번 옵션 전환 부분만 복원하고 다시 빌드한다. 22:00 시험 기록과 설정 경고 분류 보완은 보존한다. 복원 시 구식 설정 경고가 재발할 수 있으므로 자동으로 재실행하지 않는다.
+
+### 2026-12-28 · 22:00 KST T02-L 재시험과 BUG-013 설정 경고 분류 정정
+
+- [진행 대장](PROGRESS.md)에 `bd8a230`으로 실행한 1회와 사후 대조를 기록했다. 합성 예산 A로 양쪽 각 1회 시도한 뒤 Codex 설정 폐기 경고로 중단했다. 교차 전달·재시도는 없었다. 사용자 확인 결과 양사 구독량 표시 변화와 추가 차감·자동 충전·결제가 없었다.
+- [원인 분석](ISSUES.md)에 실제 분류와 공개 소스에서 좁힌 후보를 구분했다. [분류기](src/providers/codex-stderr.ts)의 서버 옵션 표시가 대화 옵션까지 포함하던 문제를 수정하고 [첫 조각 검사](tests/process.test.ts)와 [병렬 중단 시험](tests/trial.test.ts)을 보강했다. [시험 계획](TEST_PLAN.md)에 고정 분류 기준을 반영했다. 실행 인수·권한·중단 정책은 그대로다. 변경 후 검증은 모의로만 진행했다.
+- 되돌릴 때는 분류기·두 시험 파일과 시험 계획의 이번 변경만 `bd8a230` 기준으로 복원하고 다시 빌드한다. 실연동 시도 및 사후 대조 기록은 보존한다. 이미 전송을 시도한 요청은 취소하거나 승인 잔여분으로 재사용할 수 없다.
+
 ### 2026-12-28 · BUG-013 초기 일반 경고 원인별 진단
 
 - [분류기](src/providers/codex-stderr.ts)에서 승인 정책·서버 옵션·진단 전송 도우미·마지막 응답 파일 경고를 구분한다. 별칭 생성과 임시 폴더 정리, 경고 형식과 줄 경계도 구분한다. [응답 검사](src/providers/stream.ts)는 표준 출력 미수신과 첫 사건 확인 전 바이트 수신을 구분한다.

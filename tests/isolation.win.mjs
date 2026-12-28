@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { accountQuery } from "../dist/providers/account.js";
 import { CliFailure } from "../dist/providers/failure.js";
 import {
-  checkedVersions, claudeIsolation, claudeModelOptions, codexIsolation, codexIsolationProblem,
+  checkedVersions, claudeIsolation, claudeModelOptions, codexExecHelpProblem, codexIsolation, codexIsolationProblem,
   codexSubscriptionOptions, matchesCliVersion,
 } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
@@ -105,12 +105,28 @@ async function test(root, systemRoot, executables) {
     const options = diagnostic(codex ? ["help", "exec"] : ["--help"]);
     const args = cliArgs(provider, "model");
     if (codex) {
-      check(args.filter(arg => arg === "--model").length === 1);
+      const problem = codexExecHelpProblem(options);
+      if (problem) console.error("codex 전용 옵션 도움말 불일치 ·", problem);
+      check(problem === null);
+      // exec는 시작하지 않는다. 조회 경로에서 두 격리 옵션의 표현만 바꾸어 전체 인수를 대조한다.
+      const expected = codexIsolation();
+      for (const [setting, flags] of [
+        ['web_search="disabled"', ["--web-search", "disabled"]],
+        ["agents.enabled=false", ["--no-subagents"]],
+      ]) {
+        const i = expected.indexOf(setting);
+        check(i > 0 && expected[i - 1] === "-c");
+        expected.splice(i - 1, 2, ...flags);
+      }
       check(isDeepStrictEqual(args, [
         "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "--ephemeral",
-        ...codexIsolation(), "--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="ultra"', "-",
+        ...expected, "--model", "gpt-6.3-astra", "--effort", "ultra", "-",
       ]));
-      check(isDeepStrictEqual(args.filter(arg => arg.startsWith("agents.enabled=")), ["agents.enabled=false"]));
+      for (const flag of ["--web-search", "--no-subagents", "--model", "--effort"]) {
+        check(args.filter(arg => arg === flag).length === 1);
+      }
+      check(!args.some(arg => /^(?:web_search|agents\.enabled|model_reasoning_effort)=/.test(arg)));
+      console.log("codex 전용 옵션 선언·검색 비활성 값·모델 고정 인수 확인 · exec 실행 0건");
       const features = diagnostic(["features", "list", ...codexIsolation(), ...codexSubscriptionOptions()]);
       await verifyCodexSettings(exe, scratch, env, features);
       console.log("codex 빈 홈에서 Astra·Ultra, 읽기 전용, 지침·MCP·하위 에이전트 차단 확인");

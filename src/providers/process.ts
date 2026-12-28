@@ -32,7 +32,7 @@ export function cliArgs(provider: Provider, purpose: Command["purpose"]): readon
   }
   return provider === "codex"
     ? ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config",
-      "--ephemeral", ...codexIsolation(), ...codexModelOptions(), "-"]
+      "--ephemeral", ...codexIsolation("exec"), ...codexModelOptions(), "-"]
     : ["-p", "--output-format", "stream-json", "--verbose", ...claudeIsolation(),
       "--disable-slash-commands", "--no-session-persistence", ...claudeModelOptions()];
 }
