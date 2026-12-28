@@ -349,6 +349,56 @@ test("T02-B | BUG-013 병렬 초안과 마지막 수정에서 같은 세부 분�
   }
 });
 
+test("T02-B | BUG-014 CLI 전용 오류와 중복 키에서 두 대역을 중단하고 뒤의 정상 결과를 버린다", async () => {
+  for (const [raw, code, origin, label] of [
+    ['{"type":"system","subtype":"init","mcp_servers":[],"mcp_server_errors":[{"message":"합성비공개"}]}',
+      "tool", "stdout", "초기 MCP 서버 설정 오류"],
+    ['{"type":"system","subtype":"합성비공개","subtype":"init"}',
+      "unexpected", "duplicate_field", "중복 JSON 필드"],
+  ] as const) {
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
+      return output(raw + "\n" + JSON.stringify({ type: "result", subtype: "success", is_error: false,
+        result: '{"eligible":9,"amount":18000000}' }) + "\n");
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, code);
+    assert.equal(report.origin, origin);
+    assert.ok(report.message.startsWith("Claude Code ") && report.message.includes(label));
+    assert.doesNotMatch(JSON.stringify(report), /합성비공개|18000000|eligible/);
+    assert.deepEqual(report.events, []);
+    assert.equal(report.modelCalls, 2);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+  }
+});
+
+test("T02-B | BUG-014 미확인 첫 시스템 안내가 병렬 요청을 끊고 진단 단서만 전달한다", async () => {
+  const event = { type: "system", subtype: "informational", level: "notice", content: "Bash 비공개",
+    tag: "임의표지", session_id: "합성식별자", prevent_continuation: false };
+  const driver = new MockProcess(command => {
+    if (command.purpose === "auth") return simulate(command);
+    if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
+    return output(JSON.stringify(event) + '\n{"type":"system","subtype":"init"}\n');
+  }, { strictModelOutput: true });
+  const report = await runMockTrial(driver, ready);
+  assert.equal(report.status, "failed");
+  assert.equal(report.code, "unexpected");
+  assert.equal(report.origin, "event_subtype");
+  assert.deepEqual(report.claudeDetail, { event: "system", subtype: "banner", stage: "none", line: "lf",
+    banner: { level: "notice", tag: "other", stop: "no", hint: "shell" } });
+  assert.match(report.message, /Claude Code.*시스템 안내.*셸 도구/);
+  assert.doesNotMatch(JSON.stringify(report), /임의표지|비공개|합성식별자|session_id|Bash|informational/);
+  assert.deepEqual(report.events, []);
+  assert.equal(report.modelCalls, 2);
+  assert.equal(driver.modelCalls, 2);
+  assert.equal(driver.peak, 2);
+  assert.equal(driver.active, 0);
+});
+
 test("T02-B | BUG-014 병렬 Claude 하위 종류 네 경로에서 늦은 상대 결과와 후속 요청을 차단한다", async () => {
   const init = { type: "system", subtype: "init" };
   const rate = { type: "rate_limit_event", rate_limit_info: { status: "allowed" } };
@@ -399,7 +449,8 @@ test("T02-B | BUG-014 Claude 재검토는 직전 단계를 초기화하고 세 �
   assert.equal(report.status, "failed");
   assert.equal(report.code, "unexpected");
   assert.equal(report.origin, "event_subtype");
-  assert.deepEqual(report.claudeDetail, { event: "system", subtype: "text", stage: "none", line: "lf" });
+  assert.deepEqual(report.claudeDetail, { event: "system", subtype: "text", stage: "none", line: "lf",
+    unknownSystem: { style: "token", topic: "other", structure: "other" } });
   assert.deepEqual(calls, ["codex", "claude", "claude"]);
   assert.equal(report.modelCalls, 3);
   assert.deepEqual(report.events.map(event => event.source), ["codex", "claude"]);

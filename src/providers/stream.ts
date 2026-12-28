@@ -1,6 +1,6 @@
 import type { Provider } from "../core/contracts.ts";
 import type { StderrStage } from "./codex-stderr.ts";
-import { classifyClaudeSubtype, type ClaudeDetail, type ClaudeStage } from "./claude-subtype.ts";
+import { rejectedClaudeDetail, type ClaudeDetail, type ClaudeStage } from "./claude-subtype.ts";
 import { CliFailure } from "./failure.ts";
 import { fixedModels } from "./isolation.ts";
 
@@ -166,8 +166,10 @@ function checkClaudeTools(row: Row): void {
 function checkClaudeEvent(row: Row): void {
   if (row.type === "system" && row.subtype === "init") {
     if (row.apiKeySource !== undefined && row.apiKeySource !== "none") throw new CliFailure("billing");
-    if (row.plugin_errors !== undefined && (!Array.isArray(row.plugin_errors) || row.plugin_errors.length)) {
-      throw new CliFailure("tool", "plugin_errors");
+    // 파이프에서는 CLI가 누락된 서버의 설정 오류를 stderr 없이 init에만 실을 수 있다.
+    for (const key of ["plugin_errors", "mcp_server_errors"] as const) {
+      const errors = row[key];
+      if (errors !== undefined && (!Array.isArray(errors) || errors.length)) throw new CliFailure("tool", key);
     }
     for (const key of ["tools", "mcp_servers", "plugins", "agents", "skills"] as const) {
       const list = row[key];
@@ -199,6 +201,41 @@ function checkClaudeEvent(row: Row): void {
   }
 }
 
+// JSON.parse로 문법을 확인한 한 줄에서만 사용한다. 같은 객체의 중복 필드는
+// 파싱 후 마지막 값만 남으므로 검사가 끝나기 전에 원래 키의 경계를 대조한다.
+function checkClaudeKeys(line: string): void {
+  const stack: (string | Set<string> | undefined)[] = [];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "{") stack.push(undefined);
+    else if (line[i] === "}") stack.pop();
+    else if (line[i] === '"') {
+      const start = i++;
+      let escaped = false;
+      for (; i < line.length && line[i] !== '"'; i++) {
+        if (line[i] === "\\") {
+          escaped = true;
+          i++;
+        }
+      }
+      let next = i + 1;
+      while (line[next] === " " || line[next] === "\t" || line[next] === "\r") next++;
+      if (line[next] !== ":") continue;
+      // 전송된 이름은 이 호출에서만 비교한다. \u로 표기한 같은 이름도 중복이다.
+      const name: string = escaped ? JSON.parse(line.slice(start, i + 1)) : line.slice(start + 1, i);
+      const index = stack.length - 1;
+      const seen = stack[index];
+      if (seen === undefined) stack[index] = name;
+      else if (typeof seen === "string") {
+        if (seen === name) throw CliFailure.unexpected("duplicate_field");
+        stack[index] = new Set([seen, name]);
+      } else {
+        if (seen.has(name)) throw CliFailure.unexpected("duplicate_field");
+        seen.add(name);
+      }
+    }
+  }
+}
+
 // T02-L은 고정된 비대화형 출력만 받는다. 위험 신호를 먼저 분류한 뒤
 // 알려지지 않은 사건도 보류한다. 내용 문자열이나 원문은 진단에 넣지 않는다.
 function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage, line: ClaudeDetail["line"]): ClaudeStage | undefined {
@@ -219,9 +256,7 @@ function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage, line:
     return;
   }
   function unexpectedSubtype(event: ClaudeDetail["event"]) {
-    return CliFailure.unexpected("event_subtype", {
-      event, subtype: classifyClaudeSubtype(event, row.subtype), stage, line,
-    });
+    return CliFailure.unexpected("event_subtype", rejectedClaudeDetail(event, row, stage, line));
   }
   if (row.type === "system" || row.type === "rate_limit_event" || row.type === "result") {
     if (row.type === "system" && row.subtype === "init") return "init";
@@ -317,7 +352,10 @@ export class CliStream {
       throw new CliFailure("malformed");
     }
     checkEvent(this.#provider, row);
-    if (this.#provider === "claude") checkClaudeEvent(row);
+    if (this.#provider === "claude") {
+      checkClaudeEvent(row);
+      if (this.#strict) checkClaudeKeys(line);
+    }
     if (this.#complete) throw new CliFailure("malformed");
     // 구체적인 도구·과금·오류 분류를 우선한다. 검사 중 실패하면 답을 폐기한다.
     if (this.#provider === "codex") this.#codex(row);

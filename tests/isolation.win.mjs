@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { accountQuery } from "../dist/providers/account.js";
 import { CliFailure } from "../dist/providers/failure.js";
 import {
-  checkedVersions, claudeIsolation, claudeModelOptions, codexExecHelpProblem, codexIsolation, codexIsolationProblem,
+  checkedVersions, claudeIsolation, claudeModelOptions, claudeStreamHelpProblem, codexExecHelpProblem, codexIsolation, codexIsolationProblem,
   codexSubscriptionOptions, matchesCliVersion,
 } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
@@ -132,6 +132,9 @@ async function test(root, systemRoot, executables) {
       console.log("codex 빈 홈에서 Astra·Ultra, 읽기 전용, 지침·MCP·하위 에이전트 차단 확인");
       console.log("codex 내부 실행 백엔드 활성 · 명령 도구 등록 및 터미널 비활성 확인");
     } else {
+      const problem = claudeStreamHelpProblem(options);
+      if (problem) console.error("claude 출력 옵션 도움말 불일치 ·", problem);
+      check(problem === null);
       // 이 버전은 --max-turns를 도움말에서 숨긴다. 고정 인수를 빈 프로필 조회로만 확인한다.
       const flags = claudeModelOptions();
       const probe = [...flags, ...cliArgs("claude", "auth")];
@@ -140,7 +143,11 @@ async function test(root, systemRoot, executables) {
         "--permission-mode", "dontAsk", "--permission-prompts", "none", "--disallowedTools", "*", "--tools", "",
         ...claudeIsolation(), "auth", "status", "--json",
       ]));
-      check(isDeepStrictEqual(args.slice(-flags.length), flags));
+      check(isDeepStrictEqual(args, [
+        "-p", "--output-format", "stream-json", "--verbose", ...claudeIsolation(),
+        "--disable-slash-commands", "--no-session-persistence", ...flags,
+      ]));
+      console.log(provider, "stream-json·상세 출력 선언과 고정 인수 대조 · 모델 명령 실행 0건");
       check(JSON.parse(diagnostic(probe, env, 1)).loggedIn === false);
       console.log(provider, "--max-turns 1 포함 고정 인수 · 빈 프로필에서 상태 조회만 확인");
       check(env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL === "1");

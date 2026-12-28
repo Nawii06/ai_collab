@@ -2,11 +2,52 @@
 const events = {
   system: "시스템 상태", rate_limit: "사용 한도", assistant: "AI 답변", result: "최종 결과",
 } as const;
-const subtypes = {
+const shapes = {
   missing: "하위 유형 누락", null: "하위 유형 null", blank: "빈 문자열", text: "기타 문자열",
   number: "숫자", boolean: "논리값", array: "배열", object: "객체",
-  status: "상태 알림", session: "세션 상태 변경 알림", retry: "재시도 알림", install: "플러그인 설치 알림",
 } as const;
+const subtypes = {
+  ...shapes,
+  status: "상태 알림", session: "세션 상태 변경 알림", retry: "재시도 알림", install: "플러그인 설치 알림",
+  banner: "시스템 안내", compact: "대화 압축 경계", worker: "작업자 종료", lost: "기록 저장 실패",
+  task: "작업 갱신", background: "백그라운드 작업 변경", commands: "명령 목록 변경",
+  control: "제어 요청 진행", saved: "파일 저장 알림", local: "로컬 명령 출력", thinking: "추론량 알림",
+  notification: "일반 알림", memory: "기억 조회 알림", permission: "권한 거부 알림",
+  elicitation: "추가 입력 완료", mirror: "미러 오류",
+} as const;
+const systemNames = {
+  status: "status", session_state_changed: "session", api_retry: "retry", plugin_install: "install",
+  informational: "banner", compact_boundary: "compact", worker_shutting_down: "worker", session_writes_lost: "lost",
+  task_updated: "task", background_tasks_changed: "background", commands_changed: "commands",
+  control_request_progress: "control", files_persisted: "saved", local_command_output: "local",
+  thinking_tokens: "thinking", notification: "notification", memory_recall: "memory", permission_denied: "permission",
+  elicitation_complete: "elicitation", mirror_error: "mirror",
+} as const satisfies Record<string, keyof typeof subtypes>;
+const levels = { info: "정보", notice: "공지", suggestion: "제안", warning: "경고", unknown: "수준 미확인" };
+const tags = { settings: "설정 미적용 태그", other: "기타 태그", absent: "태그 없음" };
+const stops = { yes: "진행 금지 참", no: "진행 금지 거짓", absent: "금지 표시 없음", invalid: "금지 표시 형식 오류" };
+const hints = {
+  shell: "셸 도구", rule: "도구 규칙", settings: "설정", safe: "안전 모드", model: "모델·강도",
+  hook: "훅", plugin: "플러그인", billing: "과금", limit: "한도", auth: "인증", option: "실행 옵션",
+  other: "분류 불가",
+};
+type Banner = Readonly<{
+  level: keyof typeof levels; tag: keyof typeof tags; stop: keyof typeof stops; hint: keyof typeof hints;
+}>;
+const spelling = {
+  variant: "등록 이름 표기 차이", token: "소문자 식별자 형태", other: "기타 표기",
+};
+const topics = {
+  startup: "시작·세션", config: "설정·정책", access: "인증·권한", quota: "구독·한도",
+  extension: "확장·명령", execution: "작업·프로세스", model: "모델·추론", notice: "알림·상태", other: "미분류",
+};
+const structures = {
+  setup: "초기화 필드", control: "제어 필드", usage: "사용량 필드", notice: "안내 필드",
+  state: "상태 필드", message: "메시지 필드", other: "대조 필드 없음",
+};
+type UnknownSystem = Readonly<{
+  style: keyof typeof spelling; topic: keyof typeof topics; structure: keyof typeof structures;
+}>;
 const stages = {
   none: "이전 검사 완료 사건 없음", init: "초기화 검사 후",
   rate_limit: "사용 한도 검사 후", assistant: "AI 답변 검사 후",
@@ -19,19 +60,86 @@ export type ClaudeDetail = Readonly<{
   subtype: keyof typeof subtypes;
   stage: ClaudeStage;
   line: keyof typeof lines;
+  banner?: Banner;
+  unknownSystem?: UnknownSystem;
 }>;
+
+function key<T extends object>(labels: T, value: unknown): value is keyof T {
+  return typeof value === "string" && Object.hasOwn(labels, value);
+}
+
+// 차단이 결정된 system/informational의 첫 안내 줄만 제한적으로 분류한다.
+// 일치는 단서일 뿐이다. 실행 허용이나 원인 확정에 쓰지 않고 답변·임의 필드는 검색하지 않는다.
+function bannerHint(content: unknown): Banner["hint"] {
+  if (typeof content !== "string") return "other";
+  const first = content.slice(0, 512).split(/[\r\n]/, 1)[0] ?? "";
+  if (/billing|credits?|overage|payment|결제|크레딧/i.test(first)) return "billing";
+  if (/(?:rate|usage)[ _.-]limit|quota|한도/i.test(first)) return "limit";
+  if (/authentication|api[ _.-]key|login|sign[ _.-]in|인증/i.test(first)) return "auth";
+  if (/\bhooks?\b|UserPromptSubmit|SessionStart|PostToolUse|PreToolUse|훅/i.test(first)) return "hook";
+  if (/\b(?:PowerShell|Bash|shell tools?)\b/i.test(first)) return "shell";
+  if (/--(?:disallowed-?tools|allowed-?tools|tools)\b|tool rule/i.test(first)) return "rule";
+  if (/safe[ _-]mode/i.test(first)) return "safe";
+  if (/plugin|marketplace|플러그인/i.test(first)) return "plugin";
+  if (/settings|configuration|설정/i.test(first)) return "settings";
+  if (/\b(?:model|effort|opus)\b|모델/i.test(first)) return "model";
+  if (/--[a-z]|deprecated|unknown (?:flag|option)/i.test(first)) return "option";
+  return "other";
+}
+
+function classifyBanner(row: Record<string, unknown>): Banner {
+  const flag = row.prevent_continuation;
+  return {
+    level: key(levels, row.level) ? row.level : "unknown",
+    tag: row.tag === "settings_not_in_effect" ? "settings" : row.tag === undefined ? "absent" : "other",
+    stop: flag === undefined ? "absent" : flag === true ? "yes" : flag === false ? "no" : "invalid",
+    hint: bannerHint(row.content),
+  };
+}
+
+// 미등록 이름은 원문·해시·길이를 남기지 않는다. 표기 변형도 정상 유형으로 보정하지 않는다.
+function unknownSystem(row: Record<string, unknown>): UnknownSystem {
+  const name = typeof row.subtype === "string" ? row.subtype : "";
+  const token = name.length <= 96 ? name.trim().replace(/([a-z])([A-Z])/g, "$1_$2")
+    .replace(/[.-]/g, "_").toLowerCase() : "";
+  const variant = token === "init" || key(systemNames, token);
+  const parts = new Set(token.split("_"));
+  const any = (...words: string[]) => words.some(word => parts.has(word));
+  const has = (...names: string[]) => names.some(field => Object.hasOwn(row, field));
+  return {
+    style: variant ? "variant" : /^[a-z][a-z0-9_]{0,95}$/.test(name) ? "token" : "other",
+    topic: any("auth", "login", "permission", "account", "access") ? "access"
+      : any("quota", "billing", "credits", "limit", "usage", "subscription") ? "quota"
+      : any("config", "settings", "policy", "flag", "flags", "environment") ? "config"
+      : any("plugin", "plugins", "commands", "command", "skills", "skill", "extension") ? "extension"
+      : any("task", "tasks", "process", "worker", "background") ? "execution"
+      : any("model", "thinking", "effort", "reasoning") ? "model"
+      : any("start", "started", "init", "initialize", "startup", "session", "bootstrap") ? "startup"
+      : any("notification", "informational", "warning", "status", "notice", "message") ? "notice" : "other",
+    structure: has("claude_code_version", "apiKeySource", "permissionMode", "slash_commands") ? "setup"
+      : has("tools", "mcp_servers", "skills", "plugins", "agents", "task_id", "tasks", "commands") ? "control"
+      : has("usage", "usage_report", "rate_limit_info") ? "usage"
+      : has("level", "tag", "prevent_continuation") ? "notice"
+      : has("status", "state", "reason") ? "state" : has("content", "message") ? "message" : "other",
+  };
+}
+
+export function rejectedClaudeDetail(
+  event: ClaudeDetail["event"], row: Record<string, unknown>, stage: ClaudeStage, line: ClaudeDetail["line"],
+): ClaudeDetail {
+  const subtype = classifyClaudeSubtype(event, row.subtype);
+  const base = { event, subtype, stage, line };
+  if (subtype === "banner") return { ...base, banner: classifyBanner(row) };
+  if (event === "system" && subtype === "text") return { ...base, unknownSystem: unknownSystem(row) };
+  return base;
+}
 
 // 최상위 제어 필드만 분류한다. 임의 이름·값, 배열 원소나 객체 내용은 전달하지 않는다.
 export function classifyClaudeSubtype(event: ClaudeDetail["event"], value: unknown): ClaudeDetail["subtype"] {
   if (value === undefined) return "missing"; // JSON에서 undefined는 필드 부재
   if (value === null) return "null";
   if (typeof value === "string") {
-    if (event === "system") {
-      if (value === "status") return "status";
-      if (value === "session_state_changed") return "session";
-      if (value === "api_retry") return "retry";
-      if (value === "plugin_install") return "install";
-    }
+    if (event === "system" && key(systemNames, value)) return systemNames[value];
     return value.trim() ? "text" : "blank";
   }
   if (typeof value === "number") return "number";
@@ -39,26 +147,42 @@ export function classifyClaudeSubtype(event: ClaudeDetail["event"], value: unkno
   return Array.isArray(value) ? "array" : "object";
 }
 
-// 예외를 복제할 때도 필드 네 개만 새로 구성한다. 다른 경로나 허용된 조합에는 진단을 붙이지 않는다.
+function field(value: unknown, name: string): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return Object.getOwnPropertyDescriptor(value, name)?.value;
+}
+
+// 예외를 복제할 때도 검증된 필드만 새로 구성한다. 접근자와 상속값은 읽지 않는다.
 export function safeClaudeDetail(detail?: ClaudeDetail): ClaudeDetail | undefined {
-  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return undefined;
-  for (const key of ["event", "subtype", "stage", "line"]) {
-    const field = Object.getOwnPropertyDescriptor(detail, key);
-    if (!field || !("value" in field)) return undefined;
-  }
-  const { event, subtype, stage, line } = detail;
-  if (typeof event !== "string" || !Object.hasOwn(events, event) ||
-      typeof subtype !== "string" || !Object.hasOwn(subtypes, subtype) ||
-      typeof stage !== "string" || !Object.hasOwn(stages, stage) ||
-      typeof line !== "string" || !Object.hasOwn(lines, line)) return undefined;
+  const event = field(detail, "event"), subtype = field(detail, "subtype");
+  const stage = field(detail, "stage"), line = field(detail, "line");
+  if (!key(events, event) || !key(subtypes, subtype) || !key(stages, stage) || !key(lines, line)) return undefined;
   if (event === "result" && subtype !== "missing") return undefined;
   if ((event === "assistant" || event === "rate_limit") && (subtype === "missing" || subtype === "null")) {
     return undefined;
   }
-  if (event !== "system" && ["status", "session", "retry", "install"].includes(subtype)) return undefined;
+  if (event !== "system" && !key(shapes, subtype)) return undefined;
+  if (event === "system" && subtype === "text") {
+    const data = field(detail, "unknownSystem");
+    const style = field(data, "style"), topic = field(data, "topic"), structure = field(data, "structure");
+    if (!key(spelling, style) || !key(topics, topic) || !key(structures, structure)) return undefined;
+    return Object.freeze({ event, subtype, stage, line, unknownSystem: Object.freeze({ style, topic, structure }) });
+  }
+  if (subtype === "banner") {
+    const data = field(detail, "banner");
+    const level = field(data, "level"), tag = field(data, "tag");
+    const stop = field(data, "stop"), hint = field(data, "hint");
+    if (!key(levels, level) || !key(tags, tag) || !key(stops, stop) || !key(hints, hint)) return undefined;
+    return Object.freeze({ event, subtype, stage, line, banner: Object.freeze({ level, tag, stop, hint }) });
+  }
   return Object.freeze({ event, subtype, stage, line });
 }
 
 export function describeClaude(detail: ClaudeDetail) {
-  return [events[detail.event], subtypes[detail.subtype], stages[detail.stage], lines[detail.line]].join(" · ");
+  const labels: string[] = [events[detail.event], subtypes[detail.subtype], stages[detail.stage], lines[detail.line]];
+  const b = detail.banner;
+  if (b) labels.push(levels[b.level], tags[b.tag], stops[b.stop], "안내 문구 단서 " + hints[b.hint]);
+  const u = detail.unknownSystem;
+  if (u) labels.push(spelling[u.style], "이름 단서 " + topics[u.topic], structures[u.structure]);
+  return labels.join(" · ");
 }

@@ -10,11 +10,156 @@ const answer = { type: "assistant", message: { content: [{ type: "text", text: "
 const result = { type: "result", is_error: false, result: "합성비공개" };
 const encode = (row: unknown) => Buffer.from(JSON.stringify(row) + "\r\n");
 
+test("T02-B | BUG-014 초기 시스템 안내는 검증한 표지와 첫 줄 단서만 남기고 즉시 거부한다", () => {
+  const base = { type: "system", subtype: "informational", level: "warning", tag: "settings_not_in_effect",
+    prevent_continuation: true, session_id: "합성비공개" };
+  for (const [content, hint] of [
+    ["settings ignored", "settings"], ["PowerShell and Bash disabled", "shell"], ["--disallowedTools", "rule"],
+    ["safe mode", "safe"], ["model selection", "model"], ["hook", "hook"], ["plugin", "plugin"],
+    ["additional credits", "billing"], ["usage limit", "limit"], ["authentication", "auth"], ["--flag", "option"],
+    ["notice\nPowerShell", "other"], ["notice\rsettings", "other"], ["x".repeat(512) + " --tools", "other"],
+  ]) {
+    const stream = new CliStream("claude", true);
+    assert.throws(() => stream.write(encode({ ...base, content: content + " 합성비공개" })), error => {
+      const cleared = RegExp.input === "" && RegExp.lastMatch === "";
+      assert.ok(error instanceof CliFailure && cleared);
+      assert.equal(error.code, "unexpected");
+      assert.equal(error.origin, "event_subtype");
+      assert.deepEqual(error.claudeDetail, { event: "system", subtype: "banner", stage: "none", line: "lf",
+        banner: { level: "warning", tag: "settings", stop: "yes", hint } });
+      assert.match(error.message, /시스템 안내.*경고.*설정 미적용 태그.*진행 금지 참/);
+      assert.doesNotMatch(error.message + JSON.stringify(error), /informational|합성비공개|settings_not_in_effect|PowerShell/);
+      return true;
+    });
+  }
+  for (const [data, code] of [
+    [{ tool_use_id: "합성비공개" }, "tool"], [{ fastMode: true }, "billing"], [{ error: "quota" }, "limit"],
+    [{ error: "unauthorized" }, "expired"], [{ effort: "high" }, "model_unavailable"],
+  ] as const) {
+    assert.throws(() => new CliStream("claude", true).write(encode({ ...base, ...data })),
+      { code, claudeDetail: undefined });
+  }
+});
+
+test("T02-B | BUG-014 안내 분류는 임의 값과 중첩 접근자를 버리고 다른 사건으로 옮기지 않는다", () => {
+  const banner = { level: "info", tag: "other", stop: "no", hint: "other" };
+  const base = { event: "system", subtype: "banner", stage: "none", line: "lf", banner };
+  const copy = (value: unknown) => CliFailure.copy(CliFailure.unexpected("event_subtype", value as never));
+  const clean = copy({ ...base, banner: { ...banner, content: "합성비공개" } });
+  assert.deepEqual(clean.claudeDetail, base);
+  assert.ok(Object.isFrozen(clean.claudeDetail?.banner));
+  assert.equal(copy({ ...base, event: "assistant" }).claudeDetail, undefined);
+  assert.equal(copy({ ...base, subtype: "text" }).claudeDetail?.banner, undefined);
+  for (const name of Object.keys(banner)) {
+    for (const value of ["constructor", "__proto__", null, ["info"], "합성비공개"]) {
+      assert.equal(copy({ ...base, banner: { ...banner, [name]: value } }).claudeDetail, undefined);
+    }
+    const getter = Object.defineProperty({ ...banner }, name, { get: () => assert.fail("접근자 금지") });
+    assert.equal(copy({ ...base, banner: getter }).claudeDetail, undefined);
+  }
+  const row = { type: "system", subtype: "informational", level: "__proto__", tag: "합성비공개",
+    prevent_continuation: "false", content: { text: "합성비공개" } };
+  const stream = new CliStream("claude", true);
+  stream.write(encode(row).subarray(0, -2));
+  assert.throws(() => stream.finish(0), { code: "unexpected", origin: "event_subtype", claudeDetail: {
+    ...base, line: "eof", banner: { level: "unknown", tag: "other", stop: "invalid", hint: "other" },
+  } });
+});
+
+test("T02-B | BUG-014 미등록 시스템 사건은 표기와 분류 단서만 남기고 등록 이름으로 자동 보정하지 않는다", () => {
+  for (const [subtype, fields, style, topic, structure] of [
+    [" INIT ", { claude_code_version: "비공개" }, "variant", "startup", "setup"],
+    ["sessionStateChanged", { state: "비공개" }, "variant", "startup", "state"],
+    ["settings_changed", { level: "비공개" }, "token", "config", "notice"],
+    ["auth_secret", { message: "비공개" }, "token", "access", "message"],
+    ["subscription_notice", { usage: {} }, "token", "quota", "usage"],
+    ["plugin_change", { plugins: ["비공개"] }, "token", "extension", "control"],
+    ["taskDelta", { task_id: "비공개" }, "other", "execution", "control"],
+    ["model_info", { content: "비공개" }, "token", "model", "message"],
+    ["xyz".repeat(40), { private: "비공개" }, "other", "other", "other"],
+  ] as const) {
+    const stream = new CliStream("claude", true);
+    const data = encode({ type: "system", subtype, ...fields, session_id: "비공개" });
+    assert.throws(() => stream.write(data), error => {
+      assert.ok(error instanceof CliFailure);
+      const copy = CliFailure.copy(error);
+      assert.equal(copy.origin, "event_subtype");
+      assert.equal(copy.code, "unexpected");
+      assert.deepEqual(copy.claudeDetail, { event: "system", subtype: "text", stage: "none", line: "lf",
+        unknownSystem: { style, topic, structure } });
+      assert.ok(Object.isFrozen(copy.claudeDetail.unknownSystem));
+      assert.doesNotMatch(copy.message + JSON.stringify(copy), /비공개|session_id|auth_secret|secret|xyz/);
+      const validate = (value: unknown) => CliFailure.unexpected("event_subtype", value as never).claudeDetail;
+      for (const name of ["style", "topic", "structure"]) {
+        const altered: Record<string, string> = { ...copy.claudeDetail.unknownSystem, [name]: "__proto__" };
+        assert.equal(validate({ ...copy.claudeDetail, unknownSystem: altered }), undefined);
+      }
+      return true;
+    });
+  }
+});
+
+test("T02-B | BUG-014 공개 SDK 0.3.356의 system 이름 29개만 대조하면 미등록 분류와 구분된다", () => {
+  const groups = {
+    identified: ["api_retry", "background_tasks_changed", "commands_changed", "compact_boundary",
+      "control_request_progress", "elicitation_complete", "files_persisted", "informational", "local_command_output",
+      "memory_recall", "mirror_error", "notification", "permission_denied", "plugin_install", "session_state_changed",
+      "session_writes_lost", "status", "task_updated", "thinking_tokens", "worker_shutting_down"],
+    tool: ["hook_started", "hook_progress", "hook_response", "task_started", "task_progress", "task_notification"],
+    model_unavailable: ["model_refusal_fallback", "model_refusal_no_fallback"],
+  };
+  assert.equal(new Set(["init", ...Object.values(groups).flat()]).size, 29);
+  new CliStream("claude", true).write(encode(init));
+  for (const [group, names] of Object.entries(groups)) for (const subtype of names) {
+    const stream = new CliStream("claude", true);
+    assert.throws(() => stream.write(encode({ type: "system", subtype })), error => {
+      assert.ok(error instanceof CliFailure);
+      if (group === "identified") {
+        assert.equal(error.code, "unexpected");
+        assert.equal(error.origin, "event_subtype");
+        assert.equal(error.claudeDetail?.event, "system");
+        assert.notEqual(error.claudeDetail?.subtype, "text");
+      } else {
+        assert.equal(error.code, group);
+        assert.equal(error.claudeDetail, undefined);
+      }
+      return true;
+    });
+  }
+});
+
+test("T02-B | BUG-014 SDK 사건의 제어 필드는 단순 이름 대조보다 앞서 중단시킨다", () => {
+  const base = { type: "system", uuid: "합성식별자", session_id: "합성식별자" };
+  for (const [fields, code] of [
+    [{ subtype: "api_retry", attempt: 1, max_retries: 1, retry_delay_ms: 0,
+      error_status: 429, error: "rate_limit" }, "limit"],
+    [{ subtype: "permission_denied", tool_name: "비공개", tool_use_id: "합성식별자", message: "비공개" }, "tool"],
+    [{ subtype: "informational", level: "warning", content: "비공개", tool_use_id: "합성식별자" }, "tool"],
+    [{ subtype: "mirror_error", error: "비공개", key: { projectKey: "비공개", sessionId: "합성식별자" } }, "provider_error"],
+  ] as const) {
+    const stream = new CliStream("claude", true);
+    assert.throws(() => stream.write(encode({ ...base, ...fields })), error => {
+      assert.ok(error instanceof CliFailure);
+      assert.equal(error.code, code);
+      assert.equal(error.origin, "stdout");
+      assert.equal(error.claudeDetail, undefined);
+      assert.doesNotMatch(error.message + JSON.stringify(error), /비공개|합성식별자|projectKey|session_id/);
+      return true;
+    });
+  }
+});
+
 test("T02-B | BUG-014 시스템 하위 유형과 자료형을 고정값으로만 구분한다", () => {
   for (const [value, subtype] of [
     [undefined, "missing"], [null, "null"], ["", "blank"], [" \t", "blank"],
     ["status", "status"], ["session_state_changed", "session"], ["api_retry", "retry"],
     ["plugin_install", "install"], ["status.합성비공개", "text"], ["__proto__", "text"],
+    ["compact_boundary", "compact"], ["worker_shutting_down", "worker"], ["session_writes_lost", "lost"],
+    ["task_updated", "task"], ["background_tasks_changed", "background"], ["commands_changed", "commands"],
+    ["control_request_progress", "control"], ["files_persisted", "saved"], ["local_command_output", "local"],
+    ["thinking_tokens", "thinking"], ["notification", "notification"], ["permission_denied", "permission"],
+    ["memory_recall", "memory"], ["elicitation_complete", "elicitation"], ["mirror_error", "mirror"],
+    ["informational.합성비공개", "text"], ["constructor", "text"],
     [42, "number"], [false, "boolean"], [["합성비공개"], "array"], [{ private: "합성비공개" }, "object"],
   ] as const) {
     const stream = new CliStream("claude", true);
@@ -22,7 +167,11 @@ test("T02-B | BUG-014 시스템 하위 유형과 자료형을 고정값으로만
       assert.ok(error instanceof CliFailure);
       assert.equal(error.code, "unexpected");
       assert.equal(error.origin, "event_subtype");
-      assert.deepEqual(error.claudeDetail, { event: "system", subtype, stage: "none", line: "lf" });
+      const extra = subtype === "text" ? { unknownSystem: {
+        style: value === "constructor" ? "token" : "other",
+        topic: value === "constructor" || value === "__proto__" ? "other" : "notice", structure: "message",
+      } } : {};
+      assert.deepEqual(error.claudeDetail, { event: "system", subtype, stage: "none", line: "lf", ...extra });
       assert.doesNotMatch(error.message + JSON.stringify(error), /합성비공개|private|__proto__|session_state_changed|api_retry|plugin_install/);
       return true;
     });

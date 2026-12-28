@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountQuery, bindAccounts, checkAccount } from "../src/providers/account.ts";
 import {
-  checkedVersions, codexExecHelpProblem, codexIsolationProblem, codexSubscriptionOptions,
+  checkedVersions, claudeStreamHelpProblem, codexExecHelpProblem, codexIsolationProblem, codexSubscriptionOptions,
   matchesCliVersion, subscriptionLogin,
 } from "../src/providers/isolation.ts";
 import { CliFailure } from "../src/providers/failure.ts";
@@ -245,6 +245,22 @@ test("T02-B | BUG-013 전용 옵션의 선언·검색 차단값 누락과 잘못
     [help.replace("--effort <LEVEL>", "--effort"), "추론 강도"],
     [help + "\n      --effort <LEVEL>", "추론 강도"],
   ] as const) assert.equal(codexExecHelpProblem(bad), label);
+});
+
+test("T02-B | BUG-014 Claude 입력 옵션과 설명의 stream-json은 출력 형식 지원 근거가 될 수 없다", () => {
+  const format = '  --output-format <format>  Output (choices: "text", "json", "stream-json")';
+  const flags = ['  --input-format <format> text, stream-json', '  --verbose  Detailed output'];
+  const help = (...lines: string[]) => [...lines, ...flags].join("\r\n");
+  assert.equal(claudeStreamHelpProblem(help(format)), null);
+  assert.equal(claudeStreamHelpProblem(help(format.replace("Output", "\n    Output"))), null);
+  for (const line of ["", "See " + format, format.replace("stream-json", "stream-json-other"),
+    format.replace("stream-json", "json"), format.replace("--output-format", "--output-format-other"),
+    format + "\n" + format]) {
+    assert.equal(claudeStreamHelpProblem(help(line)), "stream-json 출력");
+  }
+  assert.equal(claudeStreamHelpProblem(format + "\n  --debug  See --verbose"), "상세 출력");
+  assert.equal(claudeStreamHelpProblem(help(format, "  --verbose")), "상세 출력");
+  assert.equal(claudeStreamHelpProblem(help(format).replace("--verbose", "--verbose <arg>")), "상세 출력");
 });
 
 test("T02-B | Claude는 Opus 5.6과 중간 추론으로 한 턴만 허용하고 내장 도구·MCP·하위 에이전트를 거부한다", () => {

@@ -30,6 +30,7 @@ export type FailureCode = keyof typeof messages;
 const toolSignals = {
   tools: "초기 도구 목록", mcp_servers: "초기 MCP 목록", plugins: "초기 플러그인 목록",
   agents: "초기 에이전트 목록", skills: "초기 스킬 목록", plugin_errors: "초기 플러그인 로드 오류",
+  mcp_server_errors: "초기 MCP 서버 설정 오류",
   status: "도구·위임 상태 알림", request: "도구·위임 요청", denied: "도구 권한 거부",
   usage: "서버 도구 사용 보고", activity: "도구·위임 사건", invalid: "도구 제어 정보 형식 오류",
 } as const;
@@ -41,6 +42,7 @@ const origins = {
   stdout: "표준 출력",
   event_type: "표준 출력 · 응답 사건 종류",
   event_subtype: "표준 출력 · 응답 사건 하위 종류",
+  duplicate_field: "표준 출력 · 중복 JSON 필드",
   item_type: "표준 출력 · 응답 항목 종류",
   item_subtype: "표준 출력 · 응답 항목 하위 종류",
   item_phase: "표준 출력 · 응답 항목 단계",

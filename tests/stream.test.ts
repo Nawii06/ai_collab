@@ -219,6 +219,76 @@ test("T02-B | Claude 초기 목록 노출과 플러그인 로드 오류를 원�
   assert.equal(parse("claude", jsonl(init, result)), answer);
 });
 
+test("T02-B | BUG-014 CLI 초기화의 MCP 설정 오류는 빈 서버 목록과 정상 결과로 가릴 수 없다", () => {
+  // SDK의 선언된 초기화 필드를 채우고 CLI의 선택 필드만 바꾼다. 값은 모두 합성 자료다.
+  const init = {
+    type: "system", subtype: "init", apiKeySource: "none", claude_code_version: "2.1.356",
+    cwd: "합성비공개", tools: [], mcp_servers: [], model: fixedModels.claude.model, permissionMode: "dontAsk",
+    slash_commands: [], output_style: "default", skills: [], plugins: [], uuid: "합성비공개", session_id: "합성비공개",
+  };
+  for (const normal of [init, { ...init, mcp_server_errors: [], plugin_errors: [] }]) {
+    const stream = new CliStream("claude", true);
+    stream.write(jsonl(normal, result));
+    assert.equal(stream.finish(0), answer);
+  }
+  const errors = [{ name: "합성비공개", type: "unknown_type", message: "합성비공개" }];
+  for (const mcp_server_errors of [errors, null, false, 0, "합성비공개", {}]) {
+    const stream = new CliStream("claude", true);
+    assert.throws(() => stream.write(jsonl({ ...init, mcp_server_errors }, result)), error => {
+      assert.ok(error instanceof CliFailure);
+      assert.equal(error.code, "tool");
+      assert.equal(error.signalKind, "mcp_server_errors");
+      assert.equal(error.origin, "stdout");
+      assert.equal(error.claudeDetail, undefined);
+      assert.doesNotMatch(error.message + JSON.stringify(error), /합성비공개|unknown_type|session_id/);
+      return true;
+    });
+    assert.throws(() => stream.finish(0), fails("malformed"));
+  }
+  assertToolBlock("claude", { ...init, plugin_errors: errors, mcp_server_errors: errors }, "plugin_errors");
+});
+
+test("T02-B | BUG-014 중복 필드로 하위 유형과 중첩 도구 신호를 덮어쓰면 그 줄에서 중단한다", () => {
+  for (const raw of [
+    '{"type":"system","subtype":"hook_started","subtype":"init"}',
+    '{"subtype":"hook_started","subtype":"init","type":"system"}',
+    '{"type":"system","subtype":"init","subtype":"합성비공개"}',
+    '{"type":"system","subtype":"합성비공개","sub\\u0074ype" \t: "init"}',
+    '{"type":"system","subtype":"init","mcp_server_errors":[{}],"mcp_server_errors":[]}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","type":"text","text":"합성비공개"}]}}',
+    '{"type":"system","subtype":"init","x":{"\\u0061":"합성비공개","a":0}}',
+  ]) {
+    for (const suffix of ["\r\n", ""]) {
+      const stream = new CliStream("claude", true);
+      const data = Buffer.from(raw + suffix);
+      for (const byte of data.subarray(0, -1)) stream.write(Buffer.of(byte));
+      assert.throws(() => {
+        stream.write(data.subarray(-1));
+        if (!suffix) stream.finish(0);
+      }, error => {
+        assert.ok(error instanceof CliFailure);
+        assert.equal(error.code, "unexpected");
+        assert.equal(error.origin, "duplicate_field");
+        assert.equal(error.claudeDetail, undefined);
+        assert.doesNotMatch(error.message + JSON.stringify(error), /합성비공개|hook_started|tool_use/);
+        return true;
+      });
+      assert.throws(() => stream.finish(0), fails("malformed"));
+    }
+  }
+  // 마지막 값 자체에 위험 신호가 있으면 기존의 구체적인 진단이 우선한다.
+  const unsafe = Buffer.from('{"type":"system","subtype":"init","subtype":"hook_started"}\n');
+  assert.throws(() => new CliStream("claude", true).write(unsafe), { code: "tool", origin: "stdout" });
+});
+
+test("T02-B | BUG-014 서로 다른 객체의 동일 필드와 본문의 JSON 예시는 중복이 아니다", () => {
+  const text = '한글 \\"{}": "type":"tool_use", "type":"text"\\\\';
+  const item = { type: "text", text, metadata: { type: "예시", nested: [[], {}, { type: text }] } };
+  const stream = new CliStream("claude", true);
+  stream.write(jsonl({ type: "assistant", message: { content: [item, item] } }, { ...result, result: text }));
+  assert.equal(stream.finish(0), text);
+});
+
 test("T02-B | 도구 상태·요청·권한 거부도 즉시 차단하되 활동과 구분한다", () => {
   for (const subtype of ["mcp_status", "tool_list_updated", "workflow.disabled"]) {
     assertToolBlock("claude", { type: "system", subtype, details: "비공개" }, "status");

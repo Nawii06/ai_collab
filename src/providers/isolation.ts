@@ -81,6 +81,18 @@ export function codexExecHelpProblem(help: string): string | null {
   return null;
 }
 
+// Claude의 모델 명령을 실행하지 않고, 출력 형식 옵션의 선언과 해당 블록에 속한 값만 검사한다.
+export function claudeStreamHelpProblem(help: string): string | null {
+  const blocks = help.split(/\r?\n(?=[ \t]*(?:-\w,[ \t]+)?--[a-zA-Z])/).map(block => block.trimStart());
+  const formats = blocks.filter(block => /^--output-format(?:\s|$)/.test(block));
+  const format = formats[0];
+  if (formats.length !== 1 || !format || !/^--output-format[ \t]+<format>(?:\s|$)/.test(format) ||
+      !/(?:^|[\s"',(])stream-json(?=$|[\s"',.)])/.test(format)) return "stream-json 출력";
+  const verbose = blocks.filter(block => /^--verbose(?:\s|$)/.test(block));
+  if (verbose.length !== 1 || !verbose[0] || /^--verbose\s+(?:<|\[)/.test(verbose[0])) return "상세 출력";
+  return null;
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
