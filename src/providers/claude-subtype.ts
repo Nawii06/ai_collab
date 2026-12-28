@@ -40,10 +40,13 @@ const spelling = {
 const topics = {
   startup: "시작·세션", config: "설정·정책", access: "인증·권한", quota: "구독·한도",
   extension: "확장·명령", execution: "작업·프로세스", model: "모델·추론", notice: "알림·상태", other: "미분류",
+  invalidate: "화면 무효화", render: "화면 무효화·렌더링 표시 일치", uiLog: "화면 로그", devIntent: "개발 작업 감지",
 };
 const structures = {
   setup: "초기화 필드", control: "제어 필드", usage: "사용량 필드", notice: "안내 필드",
-  state: "상태 필드", message: "메시지 필드", other: "대조 필드 없음",
+  state: "상태 필드", message: "메시지 필드",
+  mcp: "MCP 오류 필드 있음", plugin: "플러그인 오류 필드 있음", both: "MCP·플러그인 오류 필드 있음",
+  bare: "사건 종류·하위 유형만 있음", metadata: "공통 식별 필드만 추가됨", other: "기타 필드 포함",
 };
 type UnknownSystem = Readonly<{
   style: keyof typeof spelling; topic: keyof typeof topics; structure: keyof typeof structures;
@@ -97,6 +100,23 @@ function classifyBanner(row: Record<string, unknown>): Banner {
   };
 }
 
+// 이미 거부한 미등록 사건에서만 최상위 키의 유무를 본다. init과 같은 의미라고 가정하지 않는다.
+function unknownStructure(row: Record<string, unknown>): UnknownSystem["structure"] {
+  const has = (...names: string[]) => names.some(field => Object.hasOwn(row, field));
+  const mcp = has("mcp_server_errors"), plugin = has("plugin_errors");
+  if (mcp || plugin) return mcp && plugin ? "both" : mcp ? "mcp" : "plugin";
+  if (has("claude_code_version", "apiKeySource", "permissionMode", "slash_commands")) return "setup";
+  if (has("tools", "mcp_servers", "skills", "plugins", "agents", "task_id", "tasks", "commands")) return "control";
+  if (has("usage", "usage_report", "rate_limit_info")) return "usage";
+  if (has("level", "tag", "prevent_continuation")) return "notice";
+  if (has("status", "state", "reason")) return "state";
+  if (has("content", "message")) return "message";
+  for (const name of Object.keys(row)) {
+    if (name !== "type" && name !== "subtype" && name !== "uuid" && name !== "session_id") return "other";
+  }
+  return has("uuid", "session_id") ? "metadata" : "bare";
+}
+
 // 미등록 이름은 원문·해시·길이를 남기지 않는다. 표기 변형도 정상 유형으로 보정하지 않는다.
 function unknownSystem(row: Record<string, unknown>): UnknownSystem {
   const name = typeof row.subtype === "string" ? row.subtype : "";
@@ -105,10 +125,13 @@ function unknownSystem(row: Record<string, unknown>): UnknownSystem {
   const variant = token === "init" || key(systemNames, token);
   const parts = new Set(token.split("_"));
   const any = (...words: string[]) => words.some(word => parts.has(word));
-  const has = (...names: string[]) => names.some(field => Object.hasOwn(row, field));
   return {
     style: variant ? "variant" : /^[a-z][a-z0-9_]{0,95}$/.test(name) ? "token" : "other",
-    topic: any("auth", "login", "permission", "account", "access") ? "access"
+    // 공개 클라이언트에서 보고된 선행 사건 후보. 정확한 표기만 구분하며 SDK 허용 목록에 넣지 않는다.
+    topic: name === "ui_invalidate" ? (field(row, "event") === "ui.render" ? "render" : "invalidate")
+      : name === "ui_log" ? "uiLog"
+      : name === "dev_intent" ? "devIntent"
+      : any("auth", "login", "permission", "account", "access") ? "access"
       : any("quota", "billing", "credits", "limit", "usage", "subscription") ? "quota"
       : any("config", "settings", "policy", "flag", "flags", "environment") ? "config"
       : any("plugin", "plugins", "commands", "command", "skills", "skill", "extension") ? "extension"
@@ -116,11 +139,7 @@ function unknownSystem(row: Record<string, unknown>): UnknownSystem {
       : any("model", "thinking", "effort", "reasoning") ? "model"
       : any("start", "started", "init", "initialize", "startup", "session", "bootstrap") ? "startup"
       : any("notification", "informational", "warning", "status", "notice", "message") ? "notice" : "other",
-    structure: has("claude_code_version", "apiKeySource", "permissionMode", "slash_commands") ? "setup"
-      : has("tools", "mcp_servers", "skills", "plugins", "agents", "task_id", "tasks", "commands") ? "control"
-      : has("usage", "usage_report", "rate_limit_info") ? "usage"
-      : has("level", "tag", "prevent_continuation") ? "notice"
-      : has("status", "state", "reason") ? "state" : has("content", "message") ? "message" : "other",
+    structure: unknownStructure(row),
   };
 }
 

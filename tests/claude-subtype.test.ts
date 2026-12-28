@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CliFailure } from "../src/providers/failure.ts";
+import { rejectedClaudeDetail } from "../src/providers/claude-subtype.ts";
 import { execute, type ProcessDriver } from "../src/providers/process.ts";
 import { CliStream } from "../src/providers/stream.ts";
 
@@ -96,6 +97,102 @@ test("T02-B | BUG-014 미등록 시스템 사건은 표기와 분류 단서만 �
       }
       return true;
     });
+  }
+});
+
+test("T02-B | BUG-014 미등록 첫 사건의 최상위 구조만 구분하고 식별자·오류 필드 값은 노출하지 않는다", () => {
+  const base = { type: "system", subtype: "fixture_alpha" };
+  for (const [fields, structure] of [
+    [{}, "bare"],
+    [{ uuid: "합성비공개" }, "metadata"],
+    [{ session_id: null }, "metadata"],
+    [{ uuid: "합성비공개", session_id: "합성비공개" }, "metadata"],
+    [{ uuid: "합성비공개", extra: { plugin_errors: ["합성비공개"] } }, "other"],
+    [{ ["__proto__"]: { mcp_server_errors: [] } }, "other"],
+    [{ mcp_server_errors: [], mcp_servers: [] }, "mcp"],
+    [{ mcp_server_errors: [{ message: "합성비공개" }] }, "mcp"],
+    [{ plugin_errors: null }, "plugin"],
+    [{ plugin_errors: ["합성비공개"], uuid: "합성비공개" }, "plugin"],
+    [{ plugin_errors: [], mcp_server_errors: {} }, "both"],
+  ] as const) {
+    const stream = new CliStream("claude", true);
+    assert.throws(() => stream.write(encode({ ...base, ...fields })), error => {
+      assert.ok(error instanceof CliFailure);
+      const copy = CliFailure.copy(error);
+      assert.equal(copy.code, "unexpected");
+      assert.equal(copy.origin, "event_subtype");
+      assert.equal(copy.signalKind, undefined);
+      assert.deepEqual(copy.claudeDetail, { event: "system", subtype: "text", stage: "none", line: "lf",
+        unknownSystem: { style: "token", topic: "other", structure } });
+      assert.doesNotMatch(copy.message + JSON.stringify(copy),
+        /fixture_alpha|합성비공개|uuid|session_id|extra|__proto__|mcp_server_errors|plugin_errors/);
+      return true;
+    });
+  }
+  const row = Object.create({ mcp_server_errors: [] });
+  Object.assign(row, base);
+  Object.defineProperty(row, "uuid", { enumerable: true, get() { throw new Error("식별자 접근"); } });
+  const classify = () => rejectedClaudeDetail("system", row, "none", "lf").unknownSystem?.structure;
+  assert.equal(classify(), "metadata");
+  Object.defineProperty(row, "plugin_errors", { enumerable: true, get() { throw new Error("오류 값 접근"); } });
+  assert.equal(classify(), "plugin");
+});
+
+test("T02-B | BUG-014 시작 사건 후보는 정확한 이름과 표시만 대조하고 이후 초기화가 와도 거부한다", () => {
+  for (const [subtype, fields, topic, structure] of [
+    ["ui_invalidate", { event: "ui.render", instances: [{ instance_id: "합성비공개" }] }, "render", "other"],
+    ["ui_invalidate", { event: "ui.render " }, "invalidate", "other"],
+    ["ui_invalidate", {}, "invalidate", "bare"],
+    ["ui_invalidate", { event: { text: "ui.render" } }, "invalidate", "other"],
+    ["ui_invalidate", { event: "ui.render", plugin_errors: [] }, "render", "plugin"],
+    ["ui_invalidate_v2", { event: "ui.render" }, "other", "other"],
+    ["UI_INVALIDATE", { event: "ui.render" }, "other", "other"],
+    ["ui_log", { plugin: "합성비공개", text: "합성비공개" }, "uiLog", "other"],
+    ["dev_intent", { kind: "합성비공개", trigger: "합성비공개" }, "devIntent", "other"],
+    ["future", { text: "ui_invalidate", kind: "dev_intent" }, "other", "other"],
+  ] as const) {
+    const data = encode({ type: "system", subtype, ...fields });
+    for (const prefix of [Buffer.alloc(0), encode(init)]) {
+      const stream = new CliStream("claude", true);
+      stream.write(prefix);
+      stream.write(data.subarray(0, -1));
+      assert.throws(() => stream.write(Buffer.concat([data.subarray(-1), encode(init)])), error => {
+        assert.ok(error instanceof CliFailure);
+        const copy = CliFailure.copy(error);
+        assert.equal(copy.code, "unexpected");
+        assert.equal(copy.origin, "event_subtype");
+        assert.equal(copy.claudeDetail?.stage, prefix.length ? "init" : "none");
+        assert.equal(copy.claudeDetail?.unknownSystem?.topic, topic);
+        assert.equal(copy.claudeDetail?.unknownSystem?.structure, structure);
+        assert.doesNotMatch(copy.message + JSON.stringify(copy), /합성비공개|ui_invalidate|ui\.render|ui_log|dev_intent|instance_id/);
+        return true;
+      });
+      assert.throws(() => stream.finish(0), { code: "malformed" });
+    }
+  }
+});
+
+test("T02-B | BUG-014 엄격 모드는 정상 한도·응답·결과 전에 한 번의 초기화를 요구하고 위험 검사를 우선한다", () => {
+  const success = { ...result, subtype: "success" };
+  for (const [previous, row, code, origin] of [
+    [[], rate, "unexpected", "missing_init"],
+    [[], answer, "unexpected", "missing_init"],
+    [[], success, "unexpected", "missing_init"],
+    [[init], init, "unexpected", "repeated_init"],
+    [[init, rate], init, "unexpected", "repeated_init"],
+    [[init, answer], init, "unexpected", "repeated_init"],
+    [[init], { ...init, tools: ["합성비공개"] }, "tool", "stdout"],
+    [[], { ...success, fast_mode: true }, "billing", "stdout"],
+    [[], { ...rate, rate_limit_info: { status: "rejected" } }, "limit", "stdout"],
+    [[], { type: "system", subtype: "ui_invalidate", event: { type: "tool_use" } }, "tool", "stdout"],
+  ] as const) {
+    for (const eof of [false, true]) {
+      const stream = new CliStream("claude", true);
+      for (const event of previous) stream.write(encode(event));
+      if (eof) stream.write(encode(row).subarray(0, -2));
+      assert.throws(() => eof ? stream.finish(0) : stream.write(encode(row)), { code, origin });
+      assert.throws(() => stream.write(encode(success)), { code: "malformed" });
+    }
   }
 });
 

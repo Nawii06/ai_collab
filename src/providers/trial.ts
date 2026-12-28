@@ -260,6 +260,11 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
         pair.monitor.exited(provider);
         console.log("[모델 프로세스 종료]", provider);
       },
+      claudeStopped(home, cache) {
+        const states = { absent: "없음", empty: "비어 있음", populated: "항목 있음", unverified: "확인 불가" };
+        console.log("[Claude 중단 후 격리]", home === "clear" ? "전용 홈 통과" : "전용 홈 확인 불가",
+          "· 임시 플러그인 폴더", states[cache]);
+      },
     });
     const permission = await terminal.question(
       "두 구독의 계정·작업 공간과 Codex 모델 목록·한도·크레딧을 조회합니다. 공식 서비스와 통신할 수 있습니다. " +

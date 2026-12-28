@@ -9,7 +9,8 @@ export function output(text: string, exitCode = 0): Script {
 export function response(provider: Provider, text: string): Script {
   const lines = provider === "codex"
     ? [{ type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed" }]
-    : [{ type: "result", subtype: "success", is_error: false, result: text }];
+    : [{ type: "system", subtype: "init", tools: [], agents: [], mcp_servers: [], plugins: [], skills: [] },
+      { type: "result", subtype: "success", is_error: false, result: text }];
   const buf = Buffer.from(lines.map(line => JSON.stringify(line)).join("\r\n"));
   return {
     chunks: [

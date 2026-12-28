@@ -40,6 +40,7 @@ export function isolatedEnv(provider: Provider, systemRoot: string, userProfile:
     ...common,
     CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
     CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(cwd, "claude-plugin-root"),
+    CLAUDE_CODE_PLUGIN_DIR_WATCH: "0",
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
     CLAUDE_CODE_SAFE_MODE: "1",
     CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
@@ -113,17 +114,21 @@ export async function checkProfileLayout(trust: WindowsTrust, only?: Provider) {
   }
 }
 
-async function verifyPluginRoot(cwd: string) {
+async function pluginRootState(cwd: string): Promise<"absent" | "empty" | "populated"> {
   const root = path.join(cwd, "claude-plugin-root");
   try {
     await fs.lstat(root);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
     throw new CliFailure("denied");
   }
   await verifyPath(root);
+  return (await fs.readdir(root)).length === 0 ? "empty" : "populated";
+}
+
+async function verifyPluginRoot(cwd: string) {
   // 비어 있는 임시 루트만 허용한다. store나 마켓 자료가 생겨도 결과를 채택하지 않는다.
-  await checkContents(root, []);
+  if (await pluginRootState(cwd) === "populated") throw new CliFailure("denied");
 }
 
 async function verifyPath(target: string, file = false, original?: BigIntStats) {
@@ -280,10 +285,11 @@ export interface ModelMonitor {
   beforeLaunch(provider: Provider): void;
   started(provider: Provider): void;
   exited(provider: Provider): void;
+  claudeStopped?(home: "clear" | "unverified", cache: "absent" | "empty" | "populated" | "unverified"): void;
 }
 
 async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output, accountOnly: boolean,
-  subscription: boolean, monitor?: ModelMonitor) {
+  subscription: boolean, monitor?: ModelMonitor, afterStop?: () => Promise<void>) {
   if (command.purpose === "model") monitor?.beforeLaunch(command.provider);
   if (signal.aborted) throw new CliFailure("cancelled");
   const child = childProcess.spawn(command.executable, command.args, options);
@@ -333,7 +339,11 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
     } catch { fail(); }
     const result = await Promise.race([interrupted, closed]);
     if (result instanceof CliFailure) {
-      if (child.pid) await stopTree(child, closed, options);
+      if (child.pid) {
+        await stopTree(child, closed, options);
+        // 취소와 실제 종료가 먼저다. 정리를 확인하지 못하면 중단 후 경로를 조사하지 않는다.
+        await afterStop?.();
+      }
       throw result;
     }
     if (subscription && result !== 0) throw new CliFailure("account_unknown");
@@ -415,9 +425,26 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
         const query = accountOnly ? accountQuery(provider) : { args, input };
         const subscription = limits && provider === "codex";
         const queryArgs = subscription ? [...query.args, ...codexSubscriptionOptions()] : query.args;
+        // 최초 사유는 이미 통지됐다. 정상 결과의 검증과 별도로 회수 전 상태만 고정값으로 알린다.
+        const afterStop = provider === "claude" && purpose === "model" && monitor?.claudeStopped
+          ? async () => {
+            let home: "clear" | "unverified" = "unverified";
+            let cache: Awaited<ReturnType<typeof pluginRootState>> | "unverified" = "unverified";
+            try {
+              await verifyPath(userProfile, false, profile);
+              await checkSettings("claude", userProfile, systemRoot);
+              home = "clear";
+            } catch { /* 전용 홈 검사 실패 */ }
+            try {
+              await verifyPath(workRoot, false, root);
+              await verifyPath(cwd, false, original);
+              cache = await pluginRootState(cwd);
+            } catch { /* 경로 변경 시 하위 경로를 따라가지 않는다. */ }
+            try { monitor.claudeStopped?.(home, cache); } catch { /* 알림 실패로 최초 사유를 덮지 않는다. */ }
+          } : undefined;
         launching = true;
         const exit = await launch({ provider, purpose, executable, args: queryArgs, input: query.input },
-          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription, monitor);
+          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription, monitor, afterStop);
         if (provider === "claude") {
           await verifyPath(workRoot, false, root);
           await verifyPath(cwd, false, original);

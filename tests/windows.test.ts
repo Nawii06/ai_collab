@@ -270,6 +270,53 @@ test("T02-B | BUG-014 Windows 대역은 Claude 상태 사건에서 즉시 한 �
   assert.deepEqual(state.removed, [cwd]);
 });
 
+test("T02-B | BUG-014 Claude 취소 후 종료된 트리의 격리 상태만 회수 전에 확인한다", async t => {
+  for (const [variant, home, cache] of [
+    ["none", "clear", "absent"], ["empty", "clear", "empty"], ["stored", "clear", "populated"],
+    ["link", "clear", "unverified"], ["home", "unverified", "absent"],
+    ["moved", "clear", "unverified"], ["killFailed", undefined, undefined],
+  ] as const) {
+    await t.test(variant, async sub => {
+      const { state, child } = sandbox(sub);
+      const order: string[] = [];
+      const observations: unknown[] = [];
+      const cacheRoot = path.join(cwd, "claude-plugin-root");
+      const driver = windowsDriver(trust, {
+        beforeLaunch() {}, started() {}, exited() {},
+        claudeStopped(profile, temporary) {
+          order.push(state.removed.length ? "too-late" : "check");
+          observations.push([profile, temporary]);
+          if (variant === "stored") throw new Error("합성 알림 실패");
+        },
+      });
+      driver.onRisk = () => order.push("stop");
+      child.on("close", () => order.push("closed"));
+      state.start = () => {
+        if (variant === "killFailed") state.killCode = 1;
+        if (variant === "home") state.entries.add(path.join(trust.profiles.claude, ".claude", "plugins"));
+        if (["stored", "link", "empty"].includes(variant)) state.entries.add(cacheRoot);
+        if (variant === "link") state.link = cacheRoot;
+        if (variant === "stored") state.entries.add(path.join(cacheRoot, "합성비공개"));
+        if (variant === "moved") state.replaced = cwd;
+        child.stdout.write('{"type":"system","subtype":"ui_invalidate","event":"ui.render","uuid":"합성비공개"}\n');
+      };
+      const unsafe = variant === "killFailed" || variant === "moved";
+      const job = { provider: "claude", executable: trust.executables.claude, purpose: "model", input: "합성" } as const;
+      await assert.rejects(execute(driver, job, new AbortController().signal), error => {
+        assert.ok(error instanceof CliFailure);
+        assert.equal(error.code, unsafe ? "cleanup" : "unexpected");
+        if (!unsafe) assert.equal(error.claudeDetail?.unknownSystem?.topic, "render");
+        assert.doesNotMatch(error.message + JSON.stringify([error, observations]), /합성비공개|ui_invalidate|ui\.render|uuid/);
+        return true;
+      });
+      assert.deepEqual(order, variant === "killFailed" ? ["stop"] : ["stop", "closed", "check"]);
+      assert.deepEqual(observations, home ? [[home, cache]] : []);
+      assert.deepEqual(state.calls.map(call => call.file), [trust.executables.claude, taskkill]);
+      assert.deepEqual(state.removed, variant === "moved" ? [] : [cwd]);
+    });
+  }
+});
+
 test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인한다", async t => {
   const { state, child } = sandbox(t);
   state.start = () => { child.stdin.emit("error", new Error("비공개 합성 진단")); };
@@ -288,6 +335,7 @@ test("T02-B | 지정한 Windows 변수와 Claude의 도구·위임·Fast·재시
   assert.deepEqual(isolatedEnv("claude", systemRoot, userProfile, cwd), {
     ...common, CLAUDE_CONFIG_DIR: path.join(userProfile, ".claude"),
     CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(cwd, "claude-plugin-root"),
+    CLAUDE_CODE_PLUGIN_DIR_WATCH: "0",
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
     CLAUDE_CODE_SAFE_MODE: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
@@ -392,6 +440,7 @@ for (const target of ["home", "cache", "linked", "empty"] as const) {
       else state.entries.add(cache);
       if (target === "cache") state.entries.add(path.join(cache, "store"));
       if (target === "linked") state.link = cache;
+      child.stdout.write('{"type":"system","subtype":"init"}\n');
       child.stdout.write('{"type":"result","subtype":"success","is_error":false,"result":"합성 결과"}\n');
       child.emit("close", 0);
     };

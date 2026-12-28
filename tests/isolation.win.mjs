@@ -137,8 +137,9 @@ async function test(root, systemRoot, executables) {
       check(problem === null);
       // 이 버전은 --max-turns를 도움말에서 숨긴다. 고정 인수를 빈 프로필 조회로만 확인한다.
       const flags = claudeModelOptions();
-      const probe = [...flags, ...cliArgs("claude", "auth")];
+      const probe = ["--disable-slash-commands", "--no-session-persistence", ...flags, ...cliArgs("claude", "auth")];
       check(isDeepStrictEqual(probe, [
+        "--disable-slash-commands", "--no-session-persistence",
         "--model", "claude-opus-5-6", "--effort", "medium", "--max-turns", "1",
         "--permission-mode", "dontAsk", "--permission-prompts", "none", "--disallowedTools", "*", "--tools", "",
         ...claudeIsolation(), "auth", "status", "--json",
@@ -149,8 +150,9 @@ async function test(root, systemRoot, executables) {
       ]));
       console.log(provider, "stream-json·상세 출력 선언과 고정 인수 대조 · 모델 명령 실행 0건");
       check(JSON.parse(diagnostic(probe, env, 1)).loggedIn === false);
-      console.log(provider, "--max-turns 1 포함 고정 인수 · 빈 프로필에서 상태 조회만 확인");
+      console.log(provider, "슬래시 명령·세션 저장 차단 및 한 턴 제한 인수 · 빈 프로필에서 상태 조회만 확인");
       check(env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL === "1");
+      check(env.CLAUDE_CODE_PLUGIN_DIR_WATCH === "0");
       check(env.CLAUDE_CODE_PLUGIN_CACHE_DIR === join(scratch, "claude-plugin-root"));
       const base = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
       check(isDeepStrictEqual(claudeIsolation().slice(0, 4), base));

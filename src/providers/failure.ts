@@ -42,6 +42,8 @@ const origins = {
   stdout: "표준 출력",
   event_type: "표준 출력 · 응답 사건 종류",
   event_subtype: "표준 출력 · 응답 사건 하위 종류",
+  missing_init: "표준 출력 · Claude 초기화 이전에 응답 수신",
+  repeated_init: "표준 출력 · Claude 초기화 반복",
   duplicate_field: "표준 출력 · 중복 JSON 필드",
   item_type: "표준 출력 · 응답 항목 종류",
   item_subtype: "표준 출력 · 응답 항목 하위 종류",

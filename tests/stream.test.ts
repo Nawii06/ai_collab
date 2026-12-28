@@ -285,7 +285,8 @@ test("T02-B | BUG-014 서로 다른 객체의 동일 필드와 본문의 JSON �
   const text = '한글 \\"{}": "type":"tool_use", "type":"text"\\\\';
   const item = { type: "text", text, metadata: { type: "예시", nested: [[], {}, { type: text }] } };
   const stream = new CliStream("claude", true);
-  stream.write(jsonl({ type: "assistant", message: { content: [item, item] } }, { ...result, result: text }));
+  stream.write(jsonl({ type: "system", subtype: "init" },
+    { type: "assistant", message: { content: [item, item] } }, { ...result, result: text }));
   assert.equal(stream.finish(0), text);
 });
 

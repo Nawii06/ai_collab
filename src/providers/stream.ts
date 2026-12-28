@@ -259,7 +259,10 @@ function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage, line:
     return CliFailure.unexpected("event_subtype", rejectedClaudeDetail(event, row, stage, line));
   }
   if (row.type === "system" || row.type === "rate_limit_event" || row.type === "result") {
-    if (row.type === "system" && row.subtype === "init") return "init";
+    if (row.type === "system" && row.subtype === "init") {
+      if (stage !== "none") throw CliFailure.unexpected("repeated_init");
+      return "init";
+    }
     if (row.type === "rate_limit_event" && row.subtype == null) return "rate_limit";
     if (row.type === "result" && row.subtype === "success") {
       if (row.stop_reason != null && row.stop_reason !== "end_turn") throw CliFailure.unexpected("stop_reason");
@@ -362,6 +365,10 @@ export class CliStream {
     else this.#claude(row);
     if (this.#strict) {
       const checked = checkTrialEvent(this.#provider, row, this.#claudeStage, boundary);
+      // 승인한 단일 턴에는 초기화가 먼저 한 번 있어야 한다. 위에서 첫 위험·미등록 원인을 확정한 뒤 검사한다.
+      if (this.#provider === "claude" && this.#claudeStage === "none" && checked !== "init") {
+        throw CliFailure.unexpected("missing_init");
+      }
       if (checked) this.#claudeStage = checked;
     }
     // 검사를 마친 마지막 사건만 표시한다. 미완성 줄·본문·식별자는 진단에 넣지 않는다.

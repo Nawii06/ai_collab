@@ -376,6 +376,65 @@ test("T02-B | BUG-014 CLI 전용 오류와 중복 키에서 두 대역을 중단
   }
 });
 
+test("T02-B | BUG-014 초기화 전 미등록 사건은 구조와 무관하게 양쪽을 중단하고 기존 위험 판정을 우선한다", async () => {
+  for (const [fields, code, structure] of [
+    [{}, "unexpected", "bare"],
+    [{ session_id: "합성비공개" }, "unexpected", "metadata"],
+    [{ extra: "합성비공개" }, "unexpected", "other"],
+    [{ mcp_server_errors: [] }, "unexpected", "mcp"],
+    [{ plugin_errors: "합성비공개" }, "unexpected", "plugin"],
+    [{ mcp_server_errors: [], plugin_errors: [] }, "unexpected", "both"],
+    [{ plugin_errors: [], tool_use_id: "합성비공개" }, "tool", undefined],
+    [{ mcp_server_errors: [], usage_report: { rate_limits: { extra_usage: { is_enabled: true } } } },
+      "billing", undefined],
+  ] as const) {
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
+      const first = JSON.stringify({ type: "system", subtype: "fixture_alpha", ...fields });
+      return output(first + '\n{"type":"system","subtype":"init"}\n');
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, code === "billing" ? "blocked" : "failed");
+    assert.equal(report.code, code);
+    assert.equal(report.origin, structure ? "event_subtype" : "stdout");
+    assert.deepEqual(report.claudeDetail, structure ? { event: "system", subtype: "text", stage: "none", line: "lf",
+      unknownSystem: { style: "token", topic: "other", structure } } : undefined);
+    assert.doesNotMatch(JSON.stringify(report), /fixture_alpha|합성비공개|session_id|plugin_errors|mcp_server_errors/);
+    assert.deepEqual(report.events, []);
+    assert.equal(report.modelCalls, 2);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+  }
+});
+
+test("T02-B | BUG-014 초기화 누락·중복과 미등록 화면 사건 뒤의 정상 결과를 교환하지 않는다", async () => {
+  const init = { type: "system", subtype: "init" };
+  const valid = { type: "result", subtype: "success", is_error: false, result: '{"eligible":9,"amount":18000000}' };
+  for (const [rows, origin] of [
+    [[valid], "missing_init"],
+    [[init, init, valid], "repeated_init"],
+    [[{ type: "system", subtype: "ui_invalidate", event: "ui.render" }, init, valid], "event_subtype"],
+  ] as const) {
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
+      return output(rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "unexpected");
+    assert.equal(report.origin, origin);
+    assert.equal(report.claudeDetail?.unknownSystem?.topic, origin === "event_subtype" ? "render" : undefined);
+    assert.deepEqual(report.events, []);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+    assert.doesNotMatch(JSON.stringify(report), /ui_invalidate|ui\.render|eligible|18000000/);
+  }
+});
+
 test("T02-B | BUG-014 미확인 첫 시스템 안내가 병렬 요청을 끊고 진단 단서만 전달한다", async () => {
   const event = { type: "system", subtype: "informational", level: "notice", content: "Bash 비공개",
     tag: "임의표지", session_id: "합성식별자", prevent_continuation: false };
@@ -442,7 +501,6 @@ test("T02-B | BUG-014 Claude 재검토는 직전 단계를 초기화하고 세 �
     if (calls.length === 3) return output('{"type":"system","subtype":"fixture_only","detail":"비공개"}\n');
     const reply = simulate(command);
     const chunks = reply.chunks.filter(chunk => chunk.channel === "stdout");
-    if (command.provider === "claude") chunks.unshift({ channel: "stdout", data: '{"type":"system","subtype":"init"}\n' });
     return { ...reply, chunks };
   }, { strictModelOutput: true });
   const report = await runMockTrial(driver, ready);

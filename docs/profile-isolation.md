@@ -23,6 +23,8 @@
 
 - 설치본 2.1.356의 빈 홈에서 `plugin list --json`으로 안전 모드 기본값, [세션 설정](https://code.claude.com/docs/en/settings-reference#enabledplugins) 적용, 기본값 복귀를 비교했다. 내장 6개 중 `agents-md`, `plugin-authoring`, `verbs`만 해당 세션에서 끈다. `privacy`, `flag-gate`, `flag`는 유지한다. 자동 지침 차단과 도구·위임 금지도 유지한다. 이 조회만으로는 기존 파일 생성이 재현되지 않았다.
 - [공식 환경 변수](https://code.claude.com/docs/en/env-vars) 중 `CLAUDE_CODE_PLUGIN_CACHE_DIR`로 플러그인 경로를 임시 작업 공간에 지정하고 `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`로 자동 등록을 막는다. 로그인용 브라우저 자료와 분리한다. 버전 검사와 로그인 도우미에도 같은 경로 검사를 적용한다.
+- `CLAUDE_CODE_PLUGIN_DIR_WATCH=0`으로 파일 변경 시 모드 재로딩을 끈다. 이 옵션으로 최초 로딩을 막을 수는 없다. [내장 모드](https://code.claude.com/docs/en/plugins/mods/overview#mods-built-into-claude-code)는 안전 모드에서도 동작할 수 있다. 보호 기능 세 가지는 유지한다.
+- T02-L에서 Claude 모델 프로세스를 강제로 중단하면 종료 확인 후 전용 홈의 차단 항목 검사 결과와 임시 플러그인 폴더 상태만 표시한다. 폴더가 없음·비어 있음·항목 있음·확인 불가 중 하나로 구분한다. 단일 시점의 확인으로 실제 플러그인 실행 여부나 중단 원인을 단정하지 않는다.
 - 전용 홈에 `plugins`가 있으면 빈 폴더라도 상태 조회를 차단한다. 정상 응답이 와도 검사 시점에 전용 홈에 차단 경로가 생겼거나 임시 플러그인 경로가 링크이거나 비어 있지 않으면 결과를 폐기한다. 실행 중 생겼다가 검사 전에 사라진 파일까지 검출하는 방식은 아니다.
 - 빈 홈의 내장 기능 목록은 진단에만 사용한다. 모델 응답의 초기 도구·MCP·플러그인·에이전트·스킬 목록에 항목이 하나라도 있으면 여전히 중단한다. 보호용 내장 기능도 예외로 허용하지 않는다. 화면에는 제공자와 분류만 표시한다.
 
