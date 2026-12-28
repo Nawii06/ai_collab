@@ -1,3 +1,5 @@
+import { describe, safeDetail, type StderrDetail } from "./codex-stderr.ts";
+
 const messages = {
   malformed: "CLI 응답의 문자 인코딩 또는 JSON 형식이 잘못됐습니다.",
   incomplete: "최종 응답 또는 정상 종료 사건이 누락됐습니다.",
@@ -53,17 +55,21 @@ export class CliFailure extends Error {
   readonly code: FailureCode;
   readonly signalKind: ToolSignal | undefined;
   readonly origin: FailureOrigin | undefined;
+  readonly stderrDetail: StderrDetail | undefined;
 
-  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin) {
+  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin, detail?: StderrDetail) {
     const safeCode = typeof code === "string" && Object.hasOwn(messages, code) ? code : "process";
     const signalKind = safeCode === "tool" && typeof kind === "string" && Object.hasOwn(toolSignals, kind)
       ? kind : undefined;
     const source = typeof origin === "string" && Object.hasOwn(origins, origin) ? origin : undefined;
+    const stderrDetail = safeCode === "unexpected" && source === "stderr" ? safeDetail(detail) : undefined;
     super(messages[safeCode] + (signalKind ? " (" + toolSignals[signalKind] + ")" : "") +
+      (stderrDetail ? " (" + describe(stderrDetail) + ")" : "") +
       (source ? " [" + origins[source] + "]" : ""));
     this.code = safeCode;
     this.signalKind = signalKind;
     this.origin = source;
+    this.stderrDetail = stderrDetail;
   }
 
   static unexpected(origin: FailureOrigin) {

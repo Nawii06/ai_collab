@@ -1,4 +1,5 @@
 import type { Provider } from "../core/contracts.ts";
+import type { StderrStage } from "./codex-stderr.ts";
 import { CliFailure } from "./failure.ts";
 import { fixedModels } from "./isolation.ts";
 
@@ -245,6 +246,7 @@ export class CliStream {
   #pending = "";
   #answer = "";
   #turnStarted = false;
+  #codexStage: StderrStage = "none";
   #complete = false;
   #closed = false;
 
@@ -256,6 +258,8 @@ export class CliStream {
   write(chunk: Uint8Array): void {
     this.#decode(chunk);
   }
+
+  get codexStage() { return this.#codexStage; }
 
   finish(exitCode: number | null): string {
     this.#decode();
@@ -304,6 +308,11 @@ export class CliStream {
     if (this.#provider === "codex") this.#codex(row);
     else this.#claude(row);
     if (this.#strict) checkTrialEvent(this.#provider, row);
+    // 검사를 마친 마지막 사건만 표시한다. 미완성 줄·본문·식별자는 진단에 넣지 않는다.
+    if (this.#strict && this.#provider === "codex") {
+      this.#codexStage = row.type === "thread.started" ? "thread" : row.type === "turn.started" ? "turn"
+        : row.type === "turn.completed" ? "complete" : "item";
+    }
   }
 
   #codex(row: Row): void {

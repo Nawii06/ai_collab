@@ -1,4 +1,5 @@
 import type { Mode, Provider } from "../core/contracts.ts";
+import { classifyCodexStderr } from "./codex-stderr.ts";
 import { CliFailure } from "./failure.ts";
 import { parseAuth, type AuthState } from "./readiness.ts";
 import { CliStream } from "./stream.ts";
@@ -88,12 +89,22 @@ export async function execute(
     try { text = diagnosticDecoder.decode(chunk, { stream: chunk !== undefined }); }
     catch { throw new CliFailure("malformed", undefined, "stderr"); }
     const part = tail + text;
-    checkRisk(part);
     if (strict) {
-      if (part.trim()) throw CliFailure.unexpected("stderr");
-      return;
+      try {
+        checkRisk(part);
+        const diagnostic = part.trimStart();
+        if (!diagnostic) return;
+        if (provider !== "codex") throw CliFailure.unexpected("stderr");
+        throw new CliFailure("unexpected", undefined, "stderr", {
+          kind: classifyCodexStderr(diagnostic), stage: stream.codexStage,
+        });
+      } finally {
+        // Node의 RegExp.input·캡처가 원문을 참조하지 않게 중단 알림 전에 빈 입력으로 교체한다.
+        /^$/.test("");
+      }
     }
     // 모의 진단에서만 분할된 위험 문구의 앞부분을 대조한다.
+    checkRisk(part);
     tail = part.slice(-64);
   }
   function stop(error: CliFailure) {
@@ -101,7 +112,7 @@ export async function execute(
     failure = error;
     controller.abort();
     if (purpose === "model" && (isRisk(error) || (strict && error.code !== "cancelled"))) {
-      try { driver.onRisk?.(new CliFailure(error.code, error.signalKind, error.origin), provider); }
+      try { driver.onRisk?.(new CliFailure(error.code, error.signalKind, error.origin, error.stderrDetail), provider); }
       catch { /* 알림 실패가 최초 실행 오류를 덮지 않게 한다. */ }
     }
   }

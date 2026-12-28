@@ -238,6 +238,7 @@ test("T02-B | BUG-013 병렬 모의 시험은 세 신호를 구분하고 첫 원
     assert.equal(report.status, "failed");
     assert.equal(report.code, "unexpected");
     assert.equal(report.origin, origin);
+    assert.deepEqual(report.stderrDetail, channel === "stderr" ? { kind: "unknown", stage: "none" } : undefined);
     assert.match(report.message, /^Codex /);
     assert.ok(report.message.endsWith("[" + label + "]"));
     assert.doesNotMatch(JSON.stringify(report), /비공개|demo@|sample|secret|31m|늦은|item.started|stack|cause/);
@@ -251,6 +252,37 @@ test("T02-B | BUG-013 병렬 모의 시험은 세 신호를 구분하고 첫 원
   assert.equal(messages.size, 3);
   assert.equal(spawn.mock.callCount(), 0);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("T02-B | BUG-013 병렬 초안과 마지막 수정에서 같은 세부 분류를 전달하고 재시도하지 않는다", async () => {
+  for (const stopAt of [1, 2]) {
+    let calls = 0;
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "codex" && ++calls === stopAt) {
+        return { chunks: [
+          { channel: "stdout", data: '{"type":"thread.started"}\n{"type":"turn.started"}\n' },
+          { channel: "stderr", data: "Error loading config.toml: C:\\sample\\secret 비공개" },
+          { channel: "stderr", data: "billing" },
+        ], waitMs: 2, exitCode: 0 };
+      }
+      if (stopAt === 1) return { ...output("늦은 합성 결과"), waitMs: 500 };
+      const reply = simulate(command);
+      return { ...reply, chunks: reply.chunks.filter(chunk => chunk.channel === "stdout") };
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "unexpected");
+    assert.equal(report.origin, "stderr");
+    assert.deepEqual(report.stderrDetail, { kind: "config", stage: "turn" });
+    assert.match(report.message, /^Codex .*설정 읽기·해석 · 턴 시작 사건 후\) \[표준 오류\]$/);
+    assert.doesNotMatch(JSON.stringify(report), /비공개|sample|secret|늦은|config\.toml|billing|turn\.started|stack|cause/);
+    assert.equal(report.modelCalls, stopAt === 1 ? 2 : 4);
+    assert.equal(report.modelCalls, driver.modelCalls);
+    assert.equal(report.events.length, stopAt === 1 ? 0 : 3);
+    assert.equal(calls, stopAt);
+    assert.equal(driver.active, 0);
+  }
 });
 
 test("T02-B | 엄격한 병렬 모의 시험도 정상 응답 네 건은 인원과 금액만 교환한다", async () => {

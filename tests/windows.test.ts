@@ -193,6 +193,23 @@ test("T02-A | 합산 출력 초과 시 Windows 대역에서 트리 종료와 폴
   assert.deepEqual(state.removed, [cwd]);
 });
 
+test("T02-B | BUG-013 Windows 대역은 첫 표준 오류에서 트리 종료와 작업 폴더 회수를 마친다", async t => {
+  const { state, child } = sandbox(t);
+  state.start = () => {
+    child.stdout.write('{"type":"thread.started"}\n');
+    child.stderr.write("WARNING: failed to clean up stale arg0 temp dirs: 비공개");
+    child.stdout.write('{"type":"turn.started"}\n');
+    child.stderr.write("billing");
+  };
+  await assert.rejects(execute(windowsDriver(trust), command, new AbortController().signal,
+    { bytes: 4096, timeoutMs: 1000 }), {
+    code: "unexpected", origin: "stderr", stderrDetail: { kind: "path", stage: "thread" },
+  });
+  assert.deepEqual(state.calls.map(call => call.file), [trust.executables.codex, taskkill]);
+  assert.deepEqual(state.calls[1]?.args, ["/PID", "4242", "/T", "/F"]);
+  assert.deepEqual(state.removed, [cwd]);
+});
+
 test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인한다", async t => {
   const { state, child } = sandbox(t);
   state.start = () => { child.stdin.emit("error", new Error("비공개 합성 진단")); };
