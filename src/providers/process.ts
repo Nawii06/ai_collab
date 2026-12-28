@@ -110,7 +110,7 @@ export async function execute(
     failure = error;
     controller.abort();
     if (purpose === "model" && (isRisk(error) || (strict && error.code !== "cancelled"))) {
-      try { driver.onRisk?.(new CliFailure(error.code, error.signalKind, error.origin, error.stderrDetail), provider); }
+      try { driver.onRisk?.(CliFailure.copy(error), provider); }
       catch { /* 알림 실패가 최초 실행 오류를 덮지 않게 한다. */ }
     }
   }

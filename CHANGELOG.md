@@ -4,6 +4,18 @@
 
 ## 미출시 앱
 
+### 2026-12-28 · 22:48 KST BUG-014 Claude 하위 유형 진단
+
+- [출력 검사](src/providers/stream.ts)에서 시스템 상태·사용 한도·AI 답변·최종 결과를 구분한다. [새 분류 모듈](src/providers/claude-subtype.ts)과 [오류 복제](src/providers/failure.ts)는 하위 유형의 형태, 직전 검사 단계, 줄 경계를 고정된 값으로만 전달한다. 정규식에 남는 입력과 캡처도 비운다.
+- [중단 알림](src/providers/process.ts)과 [시험 보고](src/providers/trial.ts)에 동일한 분류를 적용했다. [단위 시험](tests/claude-subtype.test.ts)·[병렬 시험](tests/trial.test.ts)·[Windows 대역](tests/windows.test.ts)에 총 9건을 추가했다. [시험 방법](TEST_PLAN.md)과 [진단 범위](SECURITY.md)를 기록했다. 실제 호출·계정 변경은 없었다.
+- 되돌릴 때는 위 네 기존 소스 파일과 기존 시험 두 파일의 BUG-014 변경분만 함께 되돌리고 새 분류 모듈과 단위 시험을 제외한다. 22:33 시험 기록과 다른 변경은 보존한다. 정규식 입력 노출 방지와 상세 진단이 사라지므로 실연동 보류를 유지하고 `npm run typecheck`, `npm test`, `npm run build`로 재검증한다.
+
+### 2026-12-28 · 22:33 KST T02-L 재시험과 BUG-014 원인 대조
+
+- `9461ff5`에서 합성 예산 A로 양쪽 각 1회 시도했다. Claude 표준 출력의 미확인 하위 유형에서 양쪽을 중단했다. 검증 응답·교환·재시도는 없었다. [진행 대장](PROGRESS.md)에 실행 전후 구독·격리 검사와 사용자 확인 결과를 기록했다.
+- [BUG-014](ISSUES.md)에 최초 분류와 일치하는 네 경로 및 합성 대조 26건을 기록했다. 실행 코드·정책·로그인·과금 설정은 바꾸지 않았다. T02-L은 실패 상태이며 추가 모델 요청과 05단계는 보류한다.
+- 기록을 정정할 때는 이번 대장·이슈·변경 이력의 해당 부분만 수정한다. 이미 시도한 요청은 되돌릴 수 없으며 남은 횟수와 승인은 이월하지 않는다.
+
 ### 2026-12-28 · BUG-013 Codex 모델 실행 전용 옵션 적용
 
 - [격리 설정](src/providers/isolation.ts)과 [실행기](src/providers/process.ts)에서 모델 실행에 `--web-search disabled`, `--no-subagents`, `--effort ultra`를 사용한다. GPT-6.3 Astra, 다중 에이전트·도구 차단, 경고 즉시 중단을 유지했다. [모의 미리보기](src/providers/preferences.ts)의 강도 지정도 전환했다. 로그인·계정·구독 조회와 Claude 설정은 그대로다.

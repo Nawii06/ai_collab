@@ -4,6 +4,7 @@ import { verifyBudget, won } from "../core/budget.ts";
 import type { Invocation, Mode, Provider, Runner } from "../core/contracts.ts";
 import { Blocked, inspectProfile, prepareRunner, type CliEvent, type Inspect } from "./cli.ts";
 import type { StderrDetail } from "./codex-stderr.ts";
+import type { ClaudeDetail } from "./claude-subtype.ts";
 import { CliFailure, type FailureCode, type FailureOrigin } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { ProcessDriver } from "./process.ts";
@@ -36,7 +37,7 @@ type Report = {
 } & (
   | { status: "completed"; result: Totals; overlapMs?: number }
   | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string;
-      origin?: FailureOrigin; stderrDetail?: StderrDetail }
+      origin?: FailureOrigin; stderrDetail?: StderrDetail; claudeDetail?: ClaudeDetail }
 );
 
 // 원문이나 임의 숫자를 상대에게 넘기지 않는다. 초안만 취소 전 금액을 허용한다.
@@ -205,7 +206,8 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     const prefix = source === "codex" ? "Codex " : source === "claude" ? "Claude Code " : "";
     return { mode, modelCalls: limit.total, events, status, code: cause.code, message: prefix + cause.message,
       ...(cause instanceof CliFailure && cause.origin ? { origin: cause.origin } : {}),
-      ...(cause instanceof CliFailure && cause.stderrDetail ? { stderrDetail: cause.stderrDetail } : {}) };
+      ...(cause instanceof CliFailure && cause.stderrDetail ? { stderrDetail: cause.stderrDetail } : {}),
+      ...(cause instanceof CliFailure && cause.claudeDetail ? { claudeDetail: cause.claudeDetail } : {}) };
   } finally {
     accounts?.close();
   }

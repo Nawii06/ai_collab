@@ -6,6 +6,7 @@ import { win32 as path } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { accountQuery } from "../src/providers/account.ts";
+import { CliFailure } from "../src/providers/failure.ts";
 import { cliArgs, execute, type Command } from "../src/providers/process.ts";
 import {
   checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver, type WindowsTrust,
@@ -236,6 +237,35 @@ test("T02-B | BUG-013 Windows 대역은 첫 표준 오류에서 트리 종료와
     stderrDetail: { kind: "path", stage: "thread", warning: "cleanup", line: "open" },
   });
   assert.deepEqual(state.calls.map(call => call.file), [trust.executables.codex, taskkill]);
+  assert.deepEqual(state.calls[1]?.args, ["/PID", "4242", "/T", "/F"]);
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | BUG-014 Windows 대역은 Claude 상태 사건에서 즉시 한 번 알리고 트리와 작업 폴더를 정리한다", async t => {
+  const { state, child } = sandbox(t);
+  const driver = windowsDriver(trust);
+  const alerts: [CliFailure, string][] = [];
+  driver.onRisk = (failure, provider) => alerts.push([failure, provider]);
+  let immediate = false;
+  state.start = () => {
+    child.stdout.write('{"type":"system","subtype":"init","tools":[]}\n');
+    child.stdout.write('{"type":"system","subtype":"status","session_id":"합성비공개"}\n');
+    immediate = alerts.length === 1;
+    child.stdout.write('{"type":"system","subtype":"task_started","agent_id":"늦은입력"}\n');
+    child.stderr.write("billing");
+  };
+  const job = { provider: "claude", purpose: "model", executable: trust.executables.claude, input: "합성 입력" } as const;
+  await assert.rejects(execute(driver, job, new AbortController().signal, { bytes: 4096, timeoutMs: 1000 }), error => {
+    assert.ok(error instanceof CliFailure);
+    assert.equal(error.code, "unexpected");
+    assert.equal(error.origin, "event_subtype");
+    assert.deepEqual(error.claudeDetail, { event: "system", subtype: "status", stage: "init", line: "lf" });
+    assert.deepEqual(alerts, [[error, "claude"]]);
+    assert.doesNotMatch(error.message + JSON.stringify([error, alerts]), /합성비공개|session_id|늦은입력|task_started|billing/);
+    return true;
+  });
+  assert.ok(immediate);
+  assert.deepEqual(state.calls.map(call => call.file), [trust.executables.claude, taskkill]);
   assert.deepEqual(state.calls[1]?.args, ["/PID", "4242", "/T", "/F"]);
   assert.deepEqual(state.removed, [cwd]);
 });

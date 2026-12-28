@@ -1,5 +1,6 @@
 import type { Provider } from "../core/contracts.ts";
 import type { StderrStage } from "./codex-stderr.ts";
+import { classifyClaudeSubtype, type ClaudeDetail, type ClaudeStage } from "./claude-subtype.ts";
 import { CliFailure } from "./failure.ts";
 import { fixedModels } from "./isolation.ts";
 
@@ -200,7 +201,7 @@ function checkClaudeEvent(row: Row): void {
 
 // T02-L은 고정된 비대화형 출력만 받는다. 위험 신호를 먼저 분류한 뒤
 // 알려지지 않은 사건도 보류한다. 내용 문자열이나 원문은 진단에 넣지 않는다.
-function checkTrialEvent(provider: Provider, row: Row) {
+function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage, line: ClaudeDetail["line"]): ClaudeStage | undefined {
   if (provider === "codex") {
     if (row.subtype != null) throw CliFailure.unexpected("event_subtype");
     if (row.type === "thread.started" || row.type === "turn.started" || row.type === "turn.completed") return;
@@ -217,17 +218,22 @@ function checkTrialEvent(provider: Provider, row: Row) {
     }
     return;
   }
+  function unexpectedSubtype(event: ClaudeDetail["event"]) {
+    return CliFailure.unexpected("event_subtype", {
+      event, subtype: classifyClaudeSubtype(event, row.subtype), stage, line,
+    });
+  }
   if (row.type === "system" || row.type === "rate_limit_event" || row.type === "result") {
-    if (row.type === "system" && row.subtype === "init") return;
-    if (row.type === "rate_limit_event" && row.subtype == null) return;
+    if (row.type === "system" && row.subtype === "init") return "init";
+    if (row.type === "rate_limit_event" && row.subtype == null) return "rate_limit";
     if (row.type === "result" && row.subtype === "success") {
       if (row.stop_reason != null && row.stop_reason !== "end_turn") throw CliFailure.unexpected("stop_reason");
       return;
     }
-    throw CliFailure.unexpected("event_subtype");
+    throw unexpectedSubtype(row.type === "rate_limit_event" ? "rate_limit" : row.type);
   }
   if (row.type !== "assistant") throw CliFailure.unexpected("event_type");
-  if (row.subtype != null) throw CliFailure.unexpected("event_subtype");
+  if (row.subtype != null) throw unexpectedSubtype("assistant");
   const message = row.message;
   if (!isRow(message) || !Array.isArray(message.content)) throw CliFailure.unexpected("message");
   if (message.stop_reason != null && message.stop_reason !== "end_turn") throw CliFailure.unexpected("stop_reason");
@@ -236,6 +242,7 @@ function checkTrialEvent(provider: Provider, row: Row) {
       throw CliFailure.unexpected("content_block");
     }
   }
+  return "assistant";
 }
 
 /** 한 번의 실행 전용. 마지막 줄과 종료 코드까지 확인한 뒤에만 답을 공개한다. */
@@ -247,6 +254,7 @@ export class CliStream {
   #answer = "";
   #turnStarted = false;
   #codexStage: StderrStage = "none";
+  #claudeStage: ClaudeStage = "none";
   #complete = false;
   #closed = false;
 
@@ -279,27 +287,30 @@ export class CliStream {
       // 이미 읽은 긴 줄은 다음 조각이 올 때마다 다시 검색하지 않는다.
       let start = 0;
       for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
-        this.#line(this.#pending + text.slice(start, end));
+        this.#line(this.#pending + text.slice(start, end), "lf");
         this.#pending = "";
         start = end + 1;
       }
       this.#pending += text.slice(start);
       if (chunk === undefined) {
         this.#closed = true;
-        this.#line(this.#pending);
+        this.#line(this.#pending, "eof");
         this.#pending = "";
       }
     } catch (error) {
       this.#closed = true;
       this.#pending = this.#answer = "";
       if (error instanceof CliFailure) {
-        throw new CliFailure(error.code, error.signalKind, error.origin ?? "stdout");
+        throw CliFailure.copy(error, "stdout");
       }
       throw new CliFailure("malformed", undefined, "stdout");
+    } finally {
+      // 제어 필드 검사에 쓰인 문자열이 중단 알림에서 RegExp.input 등으로 보이지 않게 한다.
+      if (this.#strict && this.#provider === "claude") /^$/.test("");
     }
   }
 
-  #line(line: string): void {
+  #line(line: string, boundary: ClaudeDetail["line"]): void {
     if (!line.trim()) return;
     const row: unknown = JSON.parse(line);
     if (!isRow(row) || typeof row.type !== "string" || !row.type.trim()) {
@@ -311,7 +322,10 @@ export class CliStream {
     // 구체적인 도구·과금·오류 분류를 우선한다. 검사 중 실패하면 답을 폐기한다.
     if (this.#provider === "codex") this.#codex(row);
     else this.#claude(row);
-    if (this.#strict) checkTrialEvent(this.#provider, row);
+    if (this.#strict) {
+      const checked = checkTrialEvent(this.#provider, row, this.#claudeStage, boundary);
+      if (checked) this.#claudeStage = checked;
+    }
     // 검사를 마친 마지막 사건만 표시한다. 미완성 줄·본문·식별자는 진단에 넣지 않는다.
     if (this.#strict && this.#provider === "codex") {
       this.#codexStage = row.type === "thread.started" ? "thread" : row.type === "turn.started" ? "turn"

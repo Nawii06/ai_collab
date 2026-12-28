@@ -349,6 +349,64 @@ test("T02-B | BUG-013 병렬 초안과 마지막 수정에서 같은 세부 분�
   }
 });
 
+test("T02-B | BUG-014 병렬 Claude 하위 종류 네 경로에서 늦은 상대 결과와 후속 요청을 차단한다", async () => {
+  const init = { type: "system", subtype: "init" };
+  const rate = { type: "rate_limit_event", rate_limit_info: { status: "allowed" } };
+  const assistant = { type: "assistant", message: { content: [{ type: "text", text: "비공개" }] } };
+  for (const [before, row, event, subtype, stage, line, label] of [
+    [[], { type: "system", subtype: "status" }, "system", "status", "none", "lf", "시스템 상태"],
+    [[init], { ...rate, subtype: "fixture_only" }, "rate_limit", "text", "init", "lf", "사용 한도"],
+    [[init, rate], { ...assistant, subtype: "fixture_only" }, "assistant", "text", "rate_limit", "lf", "AI 답변"],
+    [[init, assistant], { type: "result", is_error: false, result: "비공개" },
+      "result", "missing", "assistant", "eof", "최종 결과"],
+  ] as const) {
+    const data = [...before, { ...row, detail: "비공개" }].map(item => JSON.stringify(item)).join("\n");
+    const driver = new MockProcess(command => {
+      if (command.purpose === "auth") return simulate(command);
+      if (command.provider === "codex") {
+        const late = response("codex", '{"eligible":9,"amount":18000000,"note":"늦은 결과"}');
+        return { ...late, chunks: late.chunks.filter(chunk => chunk.channel === "stdout"), waitMs: 500 };
+      }
+      return output(data + (line === "lf" ? "\n" : ""));
+    }, { strictModelOutput: true });
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "unexpected");
+    assert.equal(report.origin, "event_subtype");
+    assert.deepEqual(report.claudeDetail, { event, subtype, stage, line });
+    assert.ok(report.message.startsWith("Claude Code ") && report.message.includes(label));
+    assert.doesNotMatch(JSON.stringify(report), /fixture_only|비공개|늦은 결과|rate_limit_info|is_error/);
+    assert.deepEqual(report.events, []);
+    assert.equal(report.modelCalls, 2);
+    assert.equal(driver.modelCalls, 2);
+    assert.equal(driver.peak, 2);
+    assert.equal(driver.active, 0);
+  }
+});
+
+test("T02-B | BUG-014 Claude 재검토는 직전 단계를 초기화하고 세 번째 요청 중단 시 초안과 검산만 보존한다", async () => {
+  const calls: string[] = [];
+  const driver = new MockProcess(command => {
+    if (command.purpose === "auth") return simulate(command);
+    calls.push(command.provider);
+    if (calls.length === 3) return output('{"type":"system","subtype":"fixture_only","detail":"비공개"}\n');
+    const reply = simulate(command);
+    const chunks = reply.chunks.filter(chunk => chunk.channel === "stdout");
+    if (command.provider === "claude") chunks.unshift({ channel: "stdout", data: '{"type":"system","subtype":"init"}\n' });
+    return { ...reply, chunks };
+  }, { strictModelOutput: true });
+  const report = await runMockTrial(driver, ready);
+  assert.equal(report.status, "failed");
+  assert.equal(report.code, "unexpected");
+  assert.equal(report.origin, "event_subtype");
+  assert.deepEqual(report.claudeDetail, { event: "system", subtype: "text", stage: "none", line: "lf" });
+  assert.deepEqual(calls, ["codex", "claude", "claude"]);
+  assert.equal(report.modelCalls, 3);
+  assert.deepEqual(report.events.map(event => event.source), ["codex", "claude"]);
+  assert.doesNotMatch(JSON.stringify(report), /fixture_only|비공개|공유 금지|demo@/);
+  assert.equal(driver.active, 0);
+});
+
 test("T02-B | 엄격한 병렬 모의 시험도 정상 응답 네 건은 인원과 금액만 교환한다", async () => {
   const driver = new MockProcess(command => {
     const response = simulate(command);

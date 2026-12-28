@@ -51,6 +51,10 @@
 - [스트림 시험](tests/stream.test.ts)은 두 제공자의 위임·도구·모델 대체·Fast·한도 소진·추가 턴을 차단한다. 초기 목록, 로드 오류, 상태, 권한 거부, 요청, 중첩된 도구 사건과 서버 사용 보고를 구분하고 원문 없이 차단한다. 본문의 비슷한 단어, 비용 추정치와 사용량 0건은 구분한다.
 - T02-L의 즉시 중단 정책은 [프로세스 대역](tests/process.test.ts)으로 시험한다. 실제 CLI를 띄우지 않고 미확인 사건·항목·본문 블록, 손상된 제어행, 표준 오류를 보낸다. 첫 신호에 해당 요청을 취소하고 상대에게 중단을 한 번만 알려야 한다. 정상 초기화·추론·텍스트·완료는 통과해야 한다.
 - BUG-013은 `npm test`의 [병렬 모의 시험](tests/trial.test.ts)에서 실연동 중단 규칙을 켜고 재현한다. Codex 표준 오류·미확인 사건·미확인 항목은 각각 다른 고정 문구로 구분해야 한다. 분할된 UTF-8, 개행 없는 마지막 사건, 늦은 반대 채널 신호에서도 최초 분류를 보존한다. 합성 개인정보·경로·동적 사건 이름·제어 문자·원시 본문은 보고에 남기지 않는다. 정상 합성 응답은 4건, 첫 병렬 중단 후 추가 요청은 0건이다. 마지막 수정 요청에서 중단해도 최종 확정·재시도는 금지한다.
+- BUG-014 선별 명령은 `node --permission --allow-fs-read=. --test --test-isolation=none --test-name-pattern=BUG-014 tests/claude-subtype.test.ts tests/process.test.ts tests/stream.test.ts tests/trial.test.ts tests/windows.test.ts`이다. 합성 출력만 사용한다.
+  - [Claude 하위 유형 시험](tests/claude-subtype.test.ts)에서 시스템 상태·사용 한도·AI 답변·최종 결과별로 `unexpected / event_subtype`을 유지하고, 하위 유형 분류·직전 검사·줄 경계를 확인한다. 직전 단계 4가지와 줄 경계 2가지를 결합해 UTF-8의 모든 바이트 경계에서 분할한다. 완성된 줄이나 개행 없는 마지막 줄의 종료 시점에 즉시 중단해야 한다.
+  - 하위 유형 누락과 명시적 널, 시스템의 정확한 알림 이름과 유사 문자열을 구별한다. 도구·과금·한도·인증·모델 설정·형식 오류의 기존 우선순위를 지킨다. 임의 속성·상속값·접근자·불가능한 조합은 세부 진단에 전달하지 않는다. 중단 알림에서 정규식의 마지막 입력·캡처, 예외와 보고에서 합성 식별자·원문이 노출되지 않아야 한다.
+  - [병렬 대역](tests/trial.test.ts)에서 첫 병렬 요청과 세 번째 재검토 요청을 각각 중단한다. 최초 사유를 유지하고 요청별 직전 단계를 초기화한다. 지연 응답·후속 전송·재시도는 허용하지 않는다. [Windows 대역](tests/windows.test.ts)에서 단일 알림과 프로세스 트리 종료·작업 폴더 회수를 확인한다. 정상 결과 검증과 일반 모의 경로도 유지한다.
 - BUG-013 선별 명령은 `node --permission --allow-fs-read=. --test --test-isolation=none --test-name-pattern=BUG-013 tests/isolation.test.ts tests/process.test.ts tests/trial.test.ts tests/windows.test.ts`이다. 실제 CLI는 실행하지 않는다.
   - [전용 옵션 시험](tests/isolation.test.ts)은 GPT-6.3 Astra와 `--effort ultra`, `--web-search disabled`, `--no-subagents`를 모델 경로에만 한 번씩 지정하는지 확인한다. 로그인·계정·구독 조회의 차단 설정을 유지한다. 도움말에서 설명문·유사 이름·중복 선언·다른 옵션의 값으로는 통과할 수 없다. [Windows 대역](tests/windows.test.ts)은 세 옵션 각각의 누락·변조·중복·구식 설정 대체·중복 주입을 모두 프로세스 시작 전에 거부해야 한다.
   - 조각 전체의 과금·한도·인증 검사를 우선한다. 첫 비공백 조각에서 중단하고 고정 분류만 보고한다. 서식 또는 경고 표지만 보이거나 단어가 잘려도 추가 수신을 기다리지 않는다.

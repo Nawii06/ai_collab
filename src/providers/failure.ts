@@ -1,4 +1,5 @@
 import { describe, safeDetail, type StderrDetail } from "./codex-stderr.ts";
+import { describeClaude, safeClaudeDetail, type ClaudeDetail } from "./claude-subtype.ts";
 
 const messages = {
   malformed: "CLI 응답의 문자 인코딩 또는 JSON 형식이 잘못됐습니다.",
@@ -56,23 +57,32 @@ export class CliFailure extends Error {
   readonly signalKind: ToolSignal | undefined;
   readonly origin: FailureOrigin | undefined;
   readonly stderrDetail: StderrDetail | undefined;
+  readonly claudeDetail: ClaudeDetail | undefined;
 
-  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin, detail?: StderrDetail) {
+  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin, detail?: StderrDetail, claude?: ClaudeDetail) {
     const safeCode = typeof code === "string" && Object.hasOwn(messages, code) ? code : "process";
     const signalKind = safeCode === "tool" && typeof kind === "string" && Object.hasOwn(toolSignals, kind)
       ? kind : undefined;
     const source = typeof origin === "string" && Object.hasOwn(origins, origin) ? origin : undefined;
     const stderrDetail = safeCode === "unexpected" && source === "stderr" ? safeDetail(detail) : undefined;
+    const claudeDetail = safeCode === "unexpected" && source === "event_subtype" ? safeClaudeDetail(claude) : undefined;
     super(messages[safeCode] + (signalKind ? " (" + toolSignals[signalKind] + ")" : "") +
       (stderrDetail ? " (" + describe(stderrDetail) + ")" : "") +
+      (claudeDetail ? " (" + describeClaude(claudeDetail) + ")" : "") +
       (source ? " [" + origins[source] + "]" : ""));
     this.code = safeCode;
     this.signalKind = signalKind;
     this.origin = source;
     this.stderrDetail = stderrDetail;
+    this.claudeDetail = claudeDetail;
   }
 
-  static unexpected(origin: FailureOrigin) {
-    return new CliFailure("unexpected", undefined, origin);
+  static unexpected(origin: FailureOrigin, claude?: ClaudeDetail) {
+    return new CliFailure("unexpected", undefined, origin, undefined, claude);
+  }
+
+  // 원본 예외의 메시지·스택·임의 속성을 중단 알림이나 호출자에게 복사하지 않는다.
+  static copy(error: CliFailure, fallback?: FailureOrigin) {
+    return new CliFailure(error.code, error.signalKind, error.origin ?? fallback, error.stderrDetail, error.claudeDetail);
   }
 }
