@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindAccounts } from "../src/providers/account.ts";
+import { AccountCleanupFailure, bindAccounts } from "../src/providers/account.ts";
+import { CleanupFailure, CliFailure } from "../src/providers/failure.ts";
 import type { Inspect } from "../src/providers/cli.ts";
 import { checkedVersions } from "../src/providers/isolation.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
@@ -66,6 +67,45 @@ const usage: UsageCheck = provider => provider === "codex" ? { provider, autoRel
   provider, model: "claude-opus-5-6", effort: "medium", autoReload: "off", usageCredits: "off",
   fiveHour: "available", weekly: "available",
 };
+
+test("T02-B | BUG-015 계정 재대조 중 위험과 정리 오류를 함께 보고하고 후속 전달을 차단한다", async () => {
+  for (const provider of ["codex", "claude"]) {
+    const app = setup();
+    const accounts = await app.bind();
+    const run = app.identity.run.bind(app.identity);
+    app.identity.run = async (command, signal, output) => {
+      if (command.provider === provider && app.model.modelCalls === 2) {
+        throw new CleanupFailure(["workspace_remove"], new CliFailure("billing"));
+      }
+      return run(command, signal, output);
+    };
+    const report = await app.run(accounts);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "cleanup");
+    assert.deepEqual(report.firstSignal, { provider, code: "billing" });
+    assert.deepEqual(report.cleanup, [{ provider, purpose: "auth", issues: ["workspace_remove"] }]);
+    assert.equal(report.events.length, 2);
+    assert.ok(!("result" in report));
+    app.check(report, 2);
+    await assert.rejects(accounts.verify(), { code: "denied" });
+  }
+});
+
+test("T02-B | BUG-015 승인 전 사용자 취소는 계정 대조의 정리 실패를 숨기지 않는다", async () => {
+  const controller = new AbortController();
+  const identity = new MockProcess(() => {
+    controller.abort();
+    throw new CleanupFailure(["kill_exit"]);
+  });
+  await assert.rejects(bindAccounts(identity, ready, controller.signal), error => {
+    assert.ok(error instanceof AccountCleanupFailure);
+    assert.equal(error.provider, "codex");
+    assert.equal(error.primary?.code, "cancelled");
+    assert.deepEqual(error.issues, ["kill_exit"]);
+    return true;
+  });
+  assert.equal(identity.modelCalls, 0);
+});
 
 test("T02-B | 두 구독의 별도 확인이 빠지면 포괄적인 과금 차단 표시가 있어도 시작하지 않는다", async () => {
   for (const provider of ["codex", "claude"] as const) {

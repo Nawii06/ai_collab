@@ -27,6 +27,20 @@ const messages = {
 
 export type FailureCode = keyof typeof messages;
 
+// 종료 도구의 인수·종료 코드·오류 문구와 작업 경로는 보존하지 않는다.
+export const cleanupLabels = Object.freeze({
+  pid_missing: "프로세스 번호 미확인",
+  already_exited: "트리 종료 요청 전 프로세스 종료",
+  kill_start: "종료 도구 실행 실패",
+  kill_exit: "종료 도구 비정상 종료",
+  kill_timeout: "트리 종료 확인 시간 초과",
+  workspace_create: "임시 작업 경로 생성 확인 실패",
+  workspace_check: "회수 전 작업 경로 재검증 실패",
+  workspace_remove: "임시 작업 폴더 제거 실패",
+  unknown: "정리 단계 미확인",
+});
+export type CleanupIssue = keyof typeof cleanupLabels;
+
 const toolSignals = {
   tools: "초기 도구 목록", mcp_servers: "초기 MCP 목록", plugins: "초기 플러그인 목록",
   agents: "초기 에이전트 목록", skills: "초기 스킬 목록", plugin_errors: "초기 플러그인 로드 오류",
@@ -94,5 +108,18 @@ export class CliFailure extends Error {
   // 원본 예외의 메시지·스택·임의 속성을 중단 알림이나 호출자에게 복사하지 않는다.
   static copy(error: CliFailure, fallback?: FailureOrigin) {
     return new CliFailure(error.code, error.signalKind, error.origin ?? fallback, error.stderrDetail, error.claudeDetail);
+  }
+}
+
+// 정리 오류는 계속 실패로 처리한다. 선행 신호와 트리·폴더의 동시 실패를 별도로 유지한다.
+export class CleanupFailure extends CliFailure {
+  readonly issues: readonly CleanupIssue[];
+  readonly primary: CliFailure | undefined;
+
+  constructor(issues: readonly CleanupIssue[], primary?: CliFailure) {
+    super("cleanup");
+    const safe = issues.filter(key => typeof key === "string" && Object.hasOwn(cleanupLabels, key));
+    this.issues = Object.freeze(safe.length ? [...new Set(safe)] : ["unknown"]);
+    this.primary = primary && primary.code !== "cleanup" ? CliFailure.copy(primary) : undefined;
   }
 }

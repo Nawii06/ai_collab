@@ -6,7 +6,7 @@ import { win32 as path } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { accountQuery } from "../src/providers/account.ts";
-import { CliFailure } from "../src/providers/failure.ts";
+import { CleanupFailure, CliFailure } from "../src/providers/failure.ts";
 import { cliArgs, execute, type Command } from "../src/providers/process.ts";
 import {
   checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver, type WindowsTrust,
@@ -38,10 +38,13 @@ function sandbox(t: TestContext) {
     entries: new Set<string>(),
     head: "",
     beforeLaunch: () => {},
+    tempSuffix: "fK30yT",
     created: [] as string[],
     removed: [] as string[],
     calls: [] as { file: string; args: string[]; options: SpawnOptions }[],
     killCode: 0,
+    onKill: undefined as (() => void) | undefined,
+    failRemove: false,
     start: () => {},
   };
   let created = false;
@@ -62,7 +65,7 @@ function sandbox(t: TestContext) {
   });
   t.mock.method(fs, "mkdtemp", async (prefix: string) => {
     created = true;
-    return prefix + "fK30yT";
+    return prefix + state.tempSuffix;
   });
   const add = (name: string) => {
     state.created.push(name);
@@ -78,13 +81,14 @@ function sandbox(t: TestContext) {
     return state.head;
   });
   t.mock.method(fs, "rm", async (name: string) => {
+    if (state.failRemove) throw new Error("합성비공개 " + name);
     state.removed.push(name);
     state.entries.clear();
     state.head = "";
     created = false;
   });
   const child = Object.assign(new EventEmitter(), {
-    pid: 4242, exitCode: null, signalCode: null, kill: t.mock.fn(),
+    pid: 4242, exitCode: null as number | null, signalCode: null, kill: t.mock.fn(),
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
   });
   state.start = () => { child.emit("close", 0); };
@@ -95,6 +99,10 @@ function sandbox(t: TestContext) {
       return child;
     }
     const killer = new EventEmitter();
+    if (state.onKill) {
+      state.onKill();
+      return killer;
+    }
     queueMicrotask(() => {
       killer.emit("close", state.killCode);
       if (!state.killCode) child.emit("close", null);
@@ -317,6 +325,75 @@ test("T02-B | BUG-014 Claude 취소 후 종료된 트리의 격리 상태만 회
   }
 });
 
+test("T02-B | BUG-015 생성 경로가 유효하지 않으면 프로세스 시작·임의 삭제 없이 격리 실패를 보고한다", async t => {
+  const { state } = sandbox(t);
+  state.tempSuffix = "합성비공개";
+  await assert.rejects(execute(windowsDriver(trust), command, new AbortController().signal), error => {
+    assert.ok(error instanceof CleanupFailure);
+    assert.deepEqual(error.issues, ["workspace_create"]);
+    assert.equal(error.primary, undefined);
+    assert.doesNotMatch(error.message + JSON.stringify(error), /합성비공개/);
+    return true;
+  });
+  assert.deepEqual(state.calls, []);
+  assert.deepEqual(state.removed, []);
+});
+
+test("T02-B | BUG-015 첫 갱신 후 최초 중단 신호와 Windows 트리·폴더 정리 실패를 분리한다", async t => {
+  for (const [tree, workspace] of [
+    ["pid_missing"], ["already_exited"], ["kill_start"], ["kill_exit"], ["kill_timeout"],
+    [undefined, "workspace_check"], [undefined, "workspace_remove"], ["kill_exit", "workspace_remove"],
+  ] as const) {
+    const issues = [tree, workspace].filter(Boolean);
+    await t.test(issues.join(" + "), async sub => {
+      const { state, child } = sandbox(sub);
+      if (tree === "kill_timeout") {
+        sub.mock.timers.enable({ apis: ["setTimeout"] });
+        state.onKill = () => queueMicrotask(() => sub.mock.timers.tick(5500));
+      }
+      if (tree === "kill_start") state.onKill = () => { throw new Error("합성비공개 " + taskkill); };
+      if (tree === "kill_exit") state.killCode = 1;
+      state.failRemove = workspace === "workspace_remove";
+      const observations: string[] = [];
+      const driver = windowsDriver(trust, {
+        beforeLaunch() {}, started() {}, exited() {},
+        claudeStopped() { observations.push("checked"); },
+      });
+      driver.onRisk = (error, provider) => observations.push([provider, error.code, error.origin].join("/"));
+      const traces: unknown[] = [];
+      driver.onClaudeTrace = trace => traces.push(trace);
+      state.start = () => {
+        const meta = { type: "system", session_id: "00000000-0000-4000-8000-000000000009" };
+        child.stdout.write(JSON.stringify({ ...meta, subtype: "ui_invalidate", event: "ui.render",
+          uuid: "00000000-0000-4000-8000-000000000001", written_at: new Date().toISOString() }) + "\n");
+        if (tree === "pid_missing") Reflect.deleteProperty(child, "pid");
+        if (tree === "already_exited") child.exitCode = 1;
+        if (workspace === "workspace_check") state.replaced = cwd;
+        child.stdout.write(JSON.stringify({ ...meta, subtype: "init",
+          uuid: "00000000-0000-4000-8000-000000000002" }) + "\n");
+        child.stderr.write("billing 합성비공개");
+      };
+      const job = { provider: "claude", executable: trust.executables.claude, purpose: "model", input: "합성" } as const;
+      await assert.rejects(execute(driver, job, new AbortController().signal), error => {
+        assert.ok(error instanceof CleanupFailure);
+        assert.equal(error.code, "cleanup");
+        assert.deepEqual(error.issues, issues);
+        assert.equal(error.primary?.code, "unexpected");
+        assert.equal(error.primary?.origin, "refresh_init");
+        assert.doesNotMatch(error.message + JSON.stringify([error, traces, observations]),
+          /합성비공개|격리\\\\작업|taskkill\.exe|4242|00000000-|written_at|billing/);
+        return true;
+      });
+      assert.deepEqual(observations, ["claude/unexpected/refresh_init", ...(tree ? [] : ["checked"])]);
+      assert.deepEqual(traces, [{ refresh: true, timedRefresh: true, stage: "none", result: false }]);
+      const noKill = tree === "already_exited" || tree === "pid_missing";
+      assert.deepEqual(state.calls.map(call => call.file), [trust.executables.claude, ...(noKill ? [] : [taskkill])]);
+      if (noKill) assert.equal(child.kill.mock.callCount(), 0);
+      assert.deepEqual(state.removed, workspace ? [] : [cwd]);
+    });
+  }
+});
+
 test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인한다", async t => {
   const { state, child } = sandbox(t);
   state.start = () => { child.stdin.emit("error", new Error("비공개 합성 진단")); };
@@ -324,6 +401,75 @@ test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인
     { code: "process", message: "실행기를 시작하거나 통신할 수 없습니다." });
   assert.equal(state.calls[1]?.file, taskkill);
   assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | BUG-015 통신 오류는 종료 도구 실패와 폴더 회수 실패보다 먼저 한 번만 알린다", async t => {
+  const { state, child } = sandbox(t);
+  const driver = windowsDriver(trust);
+  const alerts: unknown[] = [];
+  driver.onRisk = (error, provider) => {
+    alerts.push([provider, error.code, state.calls.length, error.message]);
+  };
+  state.killCode = 1;
+  state.failRemove = true;
+  state.start = () => {
+    child.stdin.emit("error", new Error("합성비공개 " + cwd));
+    child.stderr.write("billing 합성비공개");
+    child.emit("error", new Error("추가 오류"));
+  };
+  await assert.rejects(execute(driver, command, new AbortController().signal), error => {
+    assert.ok(error instanceof CleanupFailure);
+    assert.equal(error.code, "cleanup");
+    assert.deepEqual(error.issues, ["kill_exit", "workspace_remove"]);
+    assert.equal(error.primary?.code, "process");
+    assert.doesNotMatch(error.message + JSON.stringify([error, alerts]), /합성비공개|추가 오류|billing|4242/);
+    return true;
+  });
+  assert.deepEqual(alerts, [["codex", "process", 1, new CliFailure("process").message]]);
+  assert.deepEqual(state.calls.map(call => call.file), [trust.executables.codex, taskkill]);
+});
+
+test("T02-B | BUG-015 정상 close 경로의 마지막 줄·종료 판정도 폴더 회수 실패에 덮이지 않는다", async t => {
+  for (const scenario of ["tail", "missing", "exit", "valid", "ok"]) {
+    await t.test(scenario, async sub => {
+      const { state, child } = sandbox(sub);
+      const driver = windowsDriver(trust);
+      const alerts: string[] = [];
+      driver.onRisk = failure => alerts.push(failure.code);
+      state.failRemove = scenario !== "ok";
+      const text = '{"eligible":9,"amount":18000000}';
+      state.start = () => {
+        if (scenario === "tail") child.stdout.write('{"type":"system","subtype":"init","tools":["합성비공개"]}');
+        if (scenario === "missing") child.stdout.write(JSON.stringify({
+          type: "system", subtype: "ui_invalidate", event: "ui.render", written_at: new Date().toISOString(),
+          uuid: "00000000-0000-4000-8000-000000000001", session_id: "00000000-0000-4000-8000-000000000009",
+        }) + "\n");
+        if (scenario === "valid" || scenario === "ok") {
+          child.stdout.write('{"type":"system","subtype":"init","tools":[],"agents":[],"mcp_servers":[],"plugins":[],"skills":[]}\n');
+          child.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text }));
+        }
+        child.emit("close", scenario === "exit" ? 1 : 0);
+      };
+      const result = execute(driver, { provider: "claude", executable: trust.executables.claude, purpose: "model", input: "" },
+        new AbortController().signal);
+      if (scenario === "ok") {
+        assert.deepEqual(await result, { purpose: "model", text });
+        assert.deepEqual(alerts, []);
+      } else {
+        const code = scenario === "exit" ? "exit" : scenario === "missing" ? "unexpected" : scenario === "tail" ? "tool" : undefined;
+        await assert.rejects(result, error => {
+          assert.ok(error instanceof CleanupFailure);
+          assert.deepEqual(error.issues, ["workspace_remove"]);
+          assert.equal(error.primary?.code, code);
+          if (scenario === "missing") assert.equal(error.primary?.origin, "missing_init");
+          assert.doesNotMatch(error.message + JSON.stringify(error), /합성비공개|18000000|00000000-/);
+          return true;
+        });
+        assert.deepEqual(alerts, [code ?? "cleanup"]);
+      }
+      assert.equal(state.calls.length, 1);
+    });
+  }
 });
 
 test("T02-B | 지정한 Windows 변수와 Claude의 도구·위임·Fast·재시도 차단 설정만 전달한다", () => {

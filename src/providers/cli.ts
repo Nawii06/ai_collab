@@ -3,7 +3,7 @@ import type { Invocation, Mode, Provider, Runner, WorkEvent } from "../core/cont
 import { CliFailure } from "./failure.ts";
 import { execute, type ProcessDriver } from "./process.ts";
 import {
-  blockedReason, blockMessages, preflightBlock, type BlockCode, type Profile,
+  blockedReason, blockMessages, preflightBlock, signedOutDetail, type AuthReading, type BlockCode, type Profile,
 } from "./readiness.ts";
 
 export type Inspect = (provider: Provider) => Profile;
@@ -13,8 +13,8 @@ export class Blocked extends Error {
   readonly code: BlockCode;
   readonly provider: Provider;
 
-  constructor(provider: Provider, code: BlockCode) {
-    super(blockMessages[code]);
+  constructor(provider: Provider, code: BlockCode, source?: AuthReading["signedOutSource"]) {
+    super(blockMessages[code] + (provider === "claude" && code === "signed_out" ? signedOutDetail(source) : ""));
     this.code = code;
     this.provider = provider;
   }
@@ -39,7 +39,7 @@ export async function prepareRunner(
   const status = await execute(driver, { provider, purpose: "auth", executable, input: "" }, signal);
   if (status.purpose !== "auth") throw new CliFailure("denied");
   const reason = blockedReason({ ...initial, auth: status.auth });
-  if (reason) throw new Blocked(provider, reason);
+  if (reason) throw new Blocked(provider, reason, status.signedOutSource);
   let consumed = false;
 
   const runner: Runner = {

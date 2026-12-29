@@ -6,6 +6,7 @@ import { basename, dirname, join, parse } from "node:path";
 import { checkAccount } from "../dist/providers/account.js";
 import { checkedVersions, fixedModels, matchesCliVersion, subscriptionLogin } from "../dist/providers/isolation.js";
 import { execute } from "../dist/providers/process.js";
+import { signedOutDetail } from "../dist/providers/readiness.js";
 import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver } from "../dist/providers/windows.js";
 
 function requireSafe(ok) {
@@ -57,7 +58,8 @@ async function diagnose(action, provider, trust) {
     return;
   }
   if (status.auth !== "subscription") {
-    console.log(provider, status.auth === "signed_out" ? "전용 프로필 로그인 필요" : "구독 인증 방식 확인 불가");
+    console.log(provider, status.auth === "signed_out"
+      ? "전용 프로필 로그인 필요" + signedOutDetail(status.signedOutSource) : "구독 인증 방식 확인 불가");
     process.exitCode = 1;
     return;
   }

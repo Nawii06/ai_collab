@@ -1,7 +1,7 @@
 import type { Mode, Provider } from "../core/contracts.ts";
 import { classifyCodexStderr } from "./codex-stderr.ts";
-import { CliFailure } from "./failure.ts";
-import { parseAuth, type AuthState } from "./readiness.ts";
+import { CleanupFailure, CliFailure } from "./failure.ts";
+import { readAuth, type AuthReading } from "./readiness.ts";
 import { CliStream } from "./stream.ts";
 import { claudeIsolation, claudeModelOptions, codexIsolation, codexModelOptions } from "./isolation.ts";
 
@@ -13,6 +13,10 @@ export type Command = Readonly<{
   input: string;
 }>;
 export type Output = (channel: "stdout" | "stderr", chunk: Uint8Array) => void;
+export type ProcessEvents = Readonly<{
+  interrupt(error: CliFailure): void;
+  closed(exitCode: number | null): void;
+}>;
 
 export interface ProcessDriver {
   readonly mode: Mode;
@@ -20,9 +24,10 @@ export interface ProcessDriver {
   readonly strictModelOutput?: boolean;
   // 병렬 요청도 함께 멈출 수 있도록 원문 없이 첫 위험을 즉시 알린다.
   onRisk?(failure: CliFailure, provider: Provider): void;
+  onCleanupFailure?(failure: CleanupFailure, provider: Provider, purpose: Command["purpose"]): void;
   onClaudeTrace?(trace: CliStream["claudeTrace"]): void;
   // 취소해도 해당 실행기의 정리가 끝난 뒤에만 반환한다.
-  run(command: Command, signal: AbortSignal, output: Output): Promise<number | null>;
+  run(command: Command, signal: AbortSignal, output: Output, events?: ProcessEvents): Promise<number | null>;
 }
 
 export function cliArgs(provider: Provider, purpose: Command["purpose"]): readonly string[] {
@@ -40,7 +45,7 @@ export function cliArgs(provider: Provider, purpose: Command["purpose"]): readon
 
 export const limits = Object.freeze({ timeoutMs: 120_000, bytes: 4 * 1024 * 1024 });
 export type Limits = Readonly<{ timeoutMs: number; bytes: number }>;
-type Response = { purpose: "auth"; auth: AuthState } | { purpose: "model"; text: string };
+type Response = ({ purpose: "auth" } & AuthReading) | { purpose: "model"; text: string };
 
 // 같은 조각에 여러 신호가 있을 때에도 먼저 나온 사유로 분류한다.
 function checkRisk(stderr: string) {
@@ -85,6 +90,7 @@ export async function execute(
   let bytes = 0;
   let closed = false;
   let failure: CliFailure | undefined;
+  let pending: { exitCode: number | null; text: string } | undefined;
   function checkModelDiagnostic(chunk?: Uint8Array) {
     let text: string;
     try { text = diagnosticDecoder.decode(chunk, { stream: chunk !== undefined }); }
@@ -109,6 +115,7 @@ export async function execute(
   function stop(error: CliFailure) {
     if (failure || closed) return;
     failure = error;
+    pending = undefined;
     stream.discard();
     controller.abort();
     if (purpose === "model" && (isRisk(error) || (strict && error.code !== "cancelled"))) {
@@ -136,12 +143,26 @@ export async function execute(
     }
   };
 
+  // 마지막 개행이 없는 사건과 비정상 종료도 작업 폴더 회수 전에 판독한다.
+  // 성공한 본문은 실행기와 격리 경로 검증까지 끝나야 반환할 수 있다.
+  function finishModel(exitCode: number | null) {
+    if (!strict || failure || closed) return;
+    if (pending) return stop(CliFailure.unexpected("internal"));
+    try {
+      checkModelDiagnostic();
+      pending = { exitCode, text: stream.finish(exitCode) };
+    } catch (error) {
+      stop(error instanceof CliFailure ? error : new CliFailure("malformed"));
+    }
+  }
+
   try {
-    const exitCode = await driver.run(command, controller.signal, output);
+    const exitCode = await driver.run(command, controller.signal, output, { interrupt: stop, closed: finishModel });
+    if (strict && !pending) finishModel(exitCode);
     if (failure) throw failure;
     if (strict) {
-      checkModelDiagnostic(); // 개행이나 마지막 UTF-8 바이트가 빠진 경우도 검사한다.
-      return { purpose: "model", text: stream.finish(exitCode) };
+      if (!pending || pending.exitCode !== exitCode) throw CliFailure.unexpected("internal");
+      return { purpose: "model", text: pending.text };
     }
     const decode = (chunks: Buffer[]) => {
       const bytes = Buffer.concat(chunks);
@@ -151,20 +172,27 @@ export async function execute(
     };
     const diagnostics = decode(stderr);
     if (purpose === "auth") {
-      const auth = parseAuth(provider, exitCode, decode(authOutput), diagnostics);
-      return { purpose, auth };
+      return { purpose, ...readAuth(provider, exitCode, decode(authOutput), diagnostics) };
     }
     checkDiagnostics(diagnostics);
     return { purpose, text: stream.finish(exitCode) };
   } catch (error) {
     if (error instanceof CliFailure) {
-      if (error.code === "cleanup") throw error;
-      // 마지막 개행이 없는 제어 사건은 finish에서야 확정된다.
+      if (error.code === "cleanup") {
+        const prior = error instanceof CleanupFailure ? error.primary : undefined;
+        const cleanup = new CleanupFailure(error instanceof CleanupFailure ? error.issues : ["unknown"], failure ?? prior);
+        // 최초 신호로 중단한 뒤에 정리 결과를 별도로 알린다. 통지 오류로 정리 실패를 지우지 않는다.
+        stop(cleanup.primary ?? cleanup);
+        try { driver.onCleanupFailure?.(new CleanupFailure(cleanup.issues, cleanup.primary), provider, purpose); }
+        catch { /* 진단 경로를 신뢰하지 않는다. */ }
+        throw cleanup;
+      }
       stop(error);
     }
     throw failure ?? (error instanceof CliFailure ? error : new CliFailure("process"));
   } finally {
     closed = true;
+    pending = undefined;
     stream.discard();
     for (const chunk of authOutput) chunk.fill(0);
     for (const chunk of stderr) chunk.fill(0);

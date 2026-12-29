@@ -131,35 +131,72 @@ function authProblem(text: string): AuthState {
   return "unknown";
 }
 
-// 원문이나 계정 식별자를 보관하지 않는다. 구독 로그인과 구독 자격 확인은 별개다.
+// 미로그인으로 판독한 근거만 구분한다. 실제 로그아웃의 원인이나 계정 변경을 의미하지 않는다.
+export const signedOutLabels = Object.freeze({
+  status: "로그인 상태 필드에서 미로그인 확인",
+  error: "오류 필드의 미로그인 문구",
+  method: "인증 방식 필드의 미로그인 문구",
+  stderr: "표준 오류의 미로그인 문구",
+  invalid_json: "JSON 판독에 실패한 표준 출력의 미로그인 문구",
+});
+type SignedOutSource = keyof typeof signedOutLabels;
+export type AuthReading = Readonly<{ auth: AuthState; signedOutSource?: SignedOutSource }>;
+
+export function signedOutDetail(source: AuthReading["signedOutSource"]): string {
+  return typeof source === "string" && Object.hasOwn(signedOutLabels, source) ? " · " + signedOutLabels[source] : "";
+}
+
+function claudeProblem(text: string, source: Exclude<SignedOutSource, "status">): AuthReading {
+  const auth = authProblem(text);
+  return auth === "signed_out" ? { auth, signedOutSource: source } : { auth };
+}
+
 export function parseAuth(
   provider: Provider, exitCode: number | null, stdout: string, stderr: string,
 ): AuthState {
+  return readAuth(provider, exitCode, stdout, stderr).auth;
+}
+
+// 원문이나 계정 식별자를 보관하지 않는다. 구독 로그인과 구독 자격 확인은 별개다.
+export function readAuth(
+  provider: Provider, exitCode: number | null, stdout: string, stderr: string,
+): AuthReading {
+  try {
+    return classifyAuth(provider, exitCode, stdout, stderr);
+  } finally {
+    // Node의 정규식 마지막 입력에도 인증 문구가 남지 않게 한다.
+    /^$/.test("");
+  }
+}
+
+function classifyAuth(
+  provider: Provider, exitCode: number | null, stdout: string, stderr: string,
+): AuthReading {
   if (provider === "codex") {
     const text = (stdout + "\n" + stderr).trim();
-    if (exitCode === 0 && /^logged in (?:using|with) ChatGPT\.?$/i.test(text)) return "subscription";
-    return authProblem(text);
+    if (exitCode === 0 && /^logged in (?:using|with) ChatGPT\.?$/i.test(text)) return { auth: "subscription" };
+    return { auth: authProblem(text) };
   }
-  if (provider !== "claude") return "unknown";
-  if (stderr.trim()) return authProblem(stderr);
+  if (provider !== "claude") return { auth: "unknown" };
+  if (stderr.trim()) return claudeProblem(stderr, "stderr");
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return authProblem(stdout);
+    return claudeProblem(stdout, "invalid_json");
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "unknown";
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { auth: "unknown" };
   const status = parsed as Record<string, unknown>;
-  if (status.expired === true) return "expired";
-  if (status.expired != null && status.expired !== false) return "unknown";
-  if (status.error != null) return typeof status.error === "string" ? authProblem(status.error) : "unknown";
-  if (status.loggedIn === false) return "signed_out";
+  if (status.expired === true) return { auth: "expired" };
+  if (status.expired != null && status.expired !== false) return { auth: "unknown" };
+  if (status.error != null) return typeof status.error === "string" ? claudeProblem(status.error, "error") : { auth: "unknown" };
+  if (status.loggedIn === false) return { auth: "signed_out", signedOutSource: "status" };
   if ((status.apiKeySource != null && status.apiKeySource !== "none") ||
-      (typeof status.authMethod === "string" && /api[ _-]?key/i.test(status.authMethod))) return "api_key";
-  if (status.apiProvider !== undefined && status.apiProvider !== "firstParty") return "alternative";
+      (typeof status.authMethod === "string" && /api[ _-]?key/i.test(status.authMethod))) return { auth: "api_key" };
+  if (status.apiProvider !== undefined && status.apiProvider !== "firstParty") return { auth: "alternative" };
   if (typeof status.authMethod === "string" && status.authMethod !== "claude.ai") {
-    return authProblem(status.authMethod);
+    return claudeProblem(status.authMethod, "method");
   }
-  return exitCode === 0 && status.loggedIn === true && status.authMethod === "claude.ai"
-    ? "subscription" : "unknown";
+  const ok = exitCode === 0 && status.loggedIn === true && status.authMethod === "claude.ai";
+  return { auth: ok ? "subscription" : "unknown" };
 }

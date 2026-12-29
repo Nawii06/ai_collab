@@ -5,12 +5,12 @@ import type { Invocation, Mode, Provider, Runner } from "../core/contracts.ts";
 import { Blocked, inspectProfile, prepareRunner, type CliEvent, type Inspect } from "./cli.ts";
 import type { StderrDetail } from "./codex-stderr.ts";
 import type { ClaudeDetail } from "./claude-subtype.ts";
-import { CliFailure, type FailureCode, type FailureOrigin } from "./failure.ts";
+import { cleanupLabels, CliFailure, type CleanupIssue, type FailureCode, type FailureOrigin } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
-import type { ProcessDriver } from "./process.ts";
+import type { Command, ProcessDriver } from "./process.ts";
 import type { BlockCode } from "./readiness.ts";
 import { windowsSubscriptionDriver, windowsDriver, type ModelMonitor, type WindowsTrust } from "./windows.ts";
-import { bindAccounts } from "./account.ts";
+import { AccountCleanupFailure, bindAccounts } from "./account.ts";
 import { checkedVersions, fixedModels } from "./isolation.ts";
 import { subscriptionInspector, type UsageCheck } from "./readiness.ts";
 
@@ -30,6 +30,15 @@ export const disclosure = [
 
 type Totals = { eligible: number; amount: number };
 type Dispatch = { job: Invocation; runner: Runner; draft: boolean };
+type CleanupRecord = { provider: Provider; purpose: Command["purpose"]; issues: readonly CleanupIssue[] };
+type FirstSignal = {
+  code: FailureCode | BlockCode;
+  provider?: Provider;
+  origin?: FailureOrigin;
+  signalKind?: NonNullable<CliFailure["signalKind"]>;
+  stderrDetail?: StderrDetail;
+  claudeDetail?: ClaudeDetail;
+};
 type Report = {
   mode: Mode;
   modelCalls: number;
@@ -37,8 +46,38 @@ type Report = {
 } & (
   | { status: "completed"; result: Totals; overlapMs?: number }
   | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string;
-      origin?: FailureOrigin; stderrDetail?: StderrDetail; claudeDetail?: ClaudeDetail }
+      origin?: FailureOrigin; stderrDetail?: StderrDetail; claudeDetail?: ClaudeDetail;
+      firstSignal?: FirstSignal; cleanup?: CleanupRecord[] }
 );
+
+const providerLabels = { codex: "Codex", claude: "Claude Code" };
+
+// 정리 오류가 있어도 최초 중단 근거를 함께 보고한다. 원본 예외나 공급자의 오류 문구는 복제하지 않는다.
+function cleanupReport(records: CleanupRecord[], first?: CliFailure | Blocked, source?: Provider) {
+  let firstSignal: FirstSignal | undefined;
+  let summary = "정리 전 중단 신호 기록 없음";
+  if (first && first.code !== "cleanup") {
+    const safe = first instanceof CliFailure ? CliFailure.copy(first) : new Blocked(first.provider, first.code);
+    const provider = safe instanceof Blocked ? safe.provider : source;
+    firstSignal = { code: safe.code, ...(provider ? { provider } : {}) };
+    if (safe instanceof CliFailure) {
+      if (safe.origin) firstSignal.origin = safe.origin;
+      if (safe.signalKind) firstSignal.signalKind = safe.signalKind;
+      if (safe.stderrDetail) firstSignal.stderrDetail = safe.stderrDetail;
+      if (safe.claudeDetail) firstSignal.claudeDetail = safe.claudeDetail;
+    }
+    summary = "[최초 중단] " + (provider ? providerLabels[provider] + " " : "") + safe.message;
+  }
+  const details = records.map(({ provider, purpose, issues }) =>
+    "[정리 실패] " + providerLabels[provider] + (purpose === "auth" ? " 인증 " : " 모델 ") +
+    issues.map(issue => cleanupLabels[issue]).join(" · "));
+  return { ...(firstSignal ? { firstSignal } : {}), cleanup: records, message: [summary, ...details].join("\n") };
+}
+
+function accountCleanupReport(error: AccountCleanupFailure) {
+  return cleanupReport([{ provider: error.provider, purpose: "auth", issues: error.issues }],
+    error.primary, error.primary?.code === "cancelled" ? undefined : error.provider);
+}
 
 // 원문이나 임의 숫자를 상대에게 넘기지 않는다. 초안만 취소 전 금액을 허용한다.
 function extract(text: string, draft: boolean): Totals {
@@ -101,26 +140,35 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
   const strictModelOutput = mode === "live" || driver.strictModelOutput === true;
   const taskId = randomUUID();
   const events: CliEvent[] = [];
+  const cleanup: CleanupRecord[] = [];
   const limit = new TrialLimit();
   const stop = new AbortController();
   const signal = AbortSignal.any([parent, stop.signal]);
   let risk: CliFailure | Blocked | undefined;
   let riskSource: Provider | undefined;
-  function interrupt(error: CliFailure | Blocked) {
-    risk ??= error;
+  function interrupt(error: CliFailure | Blocked, provider?: Provider) {
+    if (!risk) {
+      risk = error;
+      riskSource = provider;
+    }
     stop.abort();
   }
   const counted: ProcessDriver = {
     mode, strictModelOutput,
     onClaudeTrace(trace) { driver.onClaudeTrace?.(trace); },
     onRisk(error, provider) {
-      if (!risk) riskSource = provider;
-      interrupt(error);
+      interrupt(error, provider);
     },
-    run(command, cancel, output) {
+    onCleanupFailure(error, provider, purpose) {
+      cleanup.push({ provider, purpose, issues: error.issues });
+      // 상대 취소는 최초 원인을 대체하지 않는다. 사용자 취소 시에는 제공자를 추정하지 않는다.
+      if (!risk && parent.aborted) interrupt(new CliFailure("cancelled"));
+      else interrupt(error.primary ?? error, provider);
+    },
+    run(command, cancel, output, events) {
       if (signal.aborted || cancel.aborted) throw new CliFailure("cancelled");
       if (command.purpose === "model") limit.reserve(command.provider);
-      return driver.run(command, cancel, output);
+      return driver.run(command, cancel, output, events);
     },
   };
   try {
@@ -172,7 +220,8 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
       try { return await send(dispatch); }
       catch (error) {
         if (strictModelOutput) {
-          interrupt(error instanceof Blocked || error instanceof CliFailure ? error : CliFailure.unexpected("internal"));
+          interrupt(error instanceof Blocked || error instanceof CliFailure ? error : CliFailure.unexpected("internal"),
+            parent.aborted ? undefined : dispatch.job.provider);
         } else if (error instanceof Blocked ||
             (error instanceof CliFailure && !["cancelled", "mismatch", "malformed"].includes(error.code))) {
           interrupt(error);
@@ -181,10 +230,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
       }
     };
     const [first, second] = await Promise.allSettled([parallel(writer), parallel(reviewer)]);
-    for (const request of [first, second]) {
-      if (request.status === "rejected" && request.reason instanceof CliFailure &&
-          request.reason.code === "cleanup") throw request.reason;
-    }
+    // 두 트리의 종료와 작업 폴더 회수까지 기다려 한쪽의 늦은 정리 실패도 포함한다.
     if (risk) throw risk;
     if (first.status === "rejected") throw first.reason;
     if (second.status === "rejected") throw second.reason;
@@ -199,6 +245,13 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     return { mode, modelCalls: limit.total, events, status: "completed", result,
       ...(overlapMs === undefined ? {} : { overlapMs }) };
   } catch (error) {
+    if (error instanceof AccountCleanupFailure) {
+      return { mode, modelCalls: limit.total, events, status: "failed", code: "cleanup", ...accountCleanupReport(error) };
+    }
+    if (cleanup.length) {
+      return { mode, modelCalls: limit.total, events, status: "failed", code: "cleanup",
+        ...cleanupReport(cleanup, risk, riskSource) };
+    }
     const cause = error instanceof Blocked || error instanceof CliFailure ? error : new CliFailure("denied");
     const status = cause.code === "cancelled" ? "cancelled"
       : cause instanceof Blocked || ["denied", "account_changed", "account_unknown", "billing", "limit",
@@ -291,6 +344,9 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
     }
     return report;
   } catch (error) {
+    if (error instanceof AccountCleanupFailure) {
+      return { mode: "live", modelCalls: 0, events: [], status: "failed", code: "cleanup", ...accountCleanupReport(error) };
+    }
     if (error instanceof CliFailure || error instanceof Blocked) return denied(error.message);
     return denied("대화형 승인을 확인할 수 없습니다.");
   } finally {

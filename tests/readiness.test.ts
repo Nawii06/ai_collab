@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execute, type ProcessDriver } from "../src/providers/process.ts";
 import {
-  blockedReason, blockMessages, installationBlock, parseAuth, type AuthState, type BlockCode, type Readiness,
+  blockedReason, blockMessages, installationBlock, parseAuth, readAuth, signedOutLabels,
+  type AuthState, type BlockCode, type Readiness,
 } from "../src/providers/readiness.ts";
 import { ready } from "./fixtures/readiness.ts";
 
@@ -38,6 +40,51 @@ test("T02-B | Claude의 로그인·인증 유형과 대체 인증을 구분하�
   assert.equal(parseAuth("claude", 0, "{", ""), "unknown");
   assert.equal(parseAuth("claude", null, JSON.stringify(status), ""), "unknown");
   assert.equal(parseAuth("claude", 0, JSON.stringify(status), "warning"), "unknown");
+});
+
+test("T02-B | BUG-015 Claude 미로그인 5가지 판독 근거만 구분하고 상태 원문과 식별자는 버린다", async () => {
+  const secret = "합성비공개 demo@example.invalid\n\u001b[31m";
+  const status = { loggedIn: true, authMethod: "claude.ai", email: secret };
+  const out = { ...status, loggedIn: false };
+  const cases = [
+    ["status", JSON.stringify(out), " "],
+    ["error", JSON.stringify({ ...out, error: "Signed out " + secret }), ""],
+    ["method", JSON.stringify({ ...status, authMethod: "Not signed in " + secret }), ""],
+    ["stderr", JSON.stringify(status), "Logged out " + secret],
+    ["invalid_json", "{Not logged in " + secret, ""],
+  ] as const;
+  for (const [source, stdout, stderr] of cases) {
+    const driver: ProcessDriver = {
+      mode: "mock",
+      async run(command, _signal, output) {
+        assert.equal(command.purpose, "auth");
+        assert.equal(command.input, "");
+        for (const byte of Buffer.from(stdout)) output("stdout", Buffer.of(byte));
+        output("stderr", Buffer.from(stderr));
+        return 1;
+      },
+    };
+    const response = await execute(driver, {
+      provider: "claude", purpose: "auth", executable: "C:\\TestTools\\claude.exe", input: "",
+    }, new AbortController().signal);
+    assert.deepEqual(response, { purpose: "auth", auth: "signed_out", signedOutSource: source });
+    assert.equal(parseAuth("claude", 1, stdout, stderr), "signed_out");
+    assert.equal(RegExp.input, "");
+    assert.doesNotMatch(JSON.stringify(response) + signedOutLabels[source], /합성비공개|example.invalid|loggedIn|authMethod|\u001b/);
+  }
+});
+
+test("T02-B | BUG-015 인증 진단은 만료·불명·다른 공급자와 정상 구독의 판독을 바꾸지 않는다", () => {
+  const ok = '{"loggedIn":true,"authMethod":"claude.ai"}';
+  assert.deepEqual(readAuth("claude", 0, ok, ""), { auth: "subscription" });
+  assert.deepEqual(readAuth("claude", 1, ok, ""), { auth: "unknown" });
+  assert.deepEqual(readAuth("claude", 0, ok, "not logged in, expired"), { auth: "expired" });
+  assert.deepEqual(readAuth("claude", 0, '{"loggedIn":false,"expired":true}', ""), { auth: "expired" });
+  assert.deepEqual(readAuth("claude", 1, '{"loggedIn":false}', "warning"), { auth: "unknown" });
+  assert.deepEqual(readAuth("claude", 0, '{"loggedIn":"false","error":{"reason":"signed out"}}', ""), { auth: "unknown" });
+  assert.deepEqual(readAuth("claude", 0, '{"authMethod":"api_key"}', ""), { auth: "api_key" });
+  assert.deepEqual(readAuth("claude", 0, '{"apiProvider":"bedrock"}', ""), { auth: "alternative" });
+  assert.deepEqual(readAuth("codex", 1, "", "Not logged in"), { auth: "signed_out" });
 });
 
 test("T02-B | 승인된 로컬 절대 경로의 제공자별 실행 파일만 허용한다", () => {

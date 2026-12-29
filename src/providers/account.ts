@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Provider } from "../core/contracts.ts";
 import { inspectProfile, type Inspect } from "./cli.ts";
-import { CliFailure } from "./failure.ts";
+import { CleanupFailure, CliFailure, type CleanupIssue } from "./failure.ts";
 import { checkedVersions, claudeIsolation, codexIsolation } from "./isolation.ts";
 import { cliArgs, type ProcessDriver } from "./process.ts";
 import { parseAuth } from "./readiness.ts";
@@ -76,6 +76,15 @@ function claudeFields(stdout: string) {
 
 // 매 작업에 새 키를 만들며 계정 원문이나 비교값은 UI·DB·오류 메시지로 내보내지 않는다.
 type AccountSource = Pick<ReturnType<typeof inspectProfile>, "provider" | "version" | "executable">;
+
+export class AccountCleanupFailure extends CleanupFailure {
+  readonly provider: Provider;
+  constructor(provider: Provider, issues: readonly CleanupIssue[], primary?: CliFailure) {
+    super(issues, primary);
+    this.provider = provider;
+  }
+}
+
 async function measure(driver: ProcessDriver, profile: AccountSource, key: Buffer, signal: AbortSignal) {
   if (signal.aborted) throw new CliFailure("cancelled");
   const { provider } = profile;
@@ -105,9 +114,17 @@ async function measure(driver: ProcessDriver, profile: AccountSource, key: Buffe
       buf.fill(0);
     }
   } catch (error) {
+    if (error instanceof CliFailure && error.code === "cleanup") {
+      const issues = error instanceof CleanupFailure ? error.issues : ["unknown"] as const;
+      let primary = error instanceof CleanupFailure ? error.primary : undefined;
+      if (abort.signal.aborted && (!primary || primary.code === "cancelled")) {
+        primary = new CliFailure(signal.aborted ? "cancelled" : "account_unknown");
+      }
+      throw new AccountCleanupFailure(provider, issues, primary);
+    }
     if (signal.aborted) throw new CliFailure("cancelled");
     if (error instanceof CliFailure &&
-        ["account_changed", "cleanup", "billing", "limit", "model_unavailable", "subscription_unknown"].includes(error.code)) {
+        ["account_changed", "billing", "limit", "model_unavailable", "subscription_unknown"].includes(error.code)) {
       throw error;
     }
     throw new CliFailure("account_unknown");

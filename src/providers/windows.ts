@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { win32 as path } from "node:path";
 import type { Provider } from "../core/contracts.ts";
 import { accountQuery, codexFields } from "./account.ts";
-import { CliFailure } from "./failure.ts";
+import { CleanupFailure, CliFailure, type CleanupIssue } from "./failure.ts";
 import { codexSubscriptionOptions } from "./isolation.ts";
 import { inspectCodexSubscription } from "./subscription.ts";
 import { cliArgs, type Command, type Output, type ProcessDriver } from "./process.ts";
@@ -202,26 +202,27 @@ async function stopTree(child: ChildProcessWithoutNullStreams, closed: Promise<n
   let timer: NodeJS.Timeout | undefined;
   try {
     // 종료된 PID는 재사용될 수 있으므로 새 종료 명령을 보내지 않는다.
-    if (!child.pid || child.exitCode !== null || child.signalCode !== null) throw new CliFailure("cleanup");
+    if (!child.pid) throw new CleanupFailure(["pid_missing"]);
+    if (child.exitCode !== null || child.signalCode !== null) throw new CleanupFailure(["already_exited"]);
     const killer = childProcess.spawn(path.join(options.env.PATH, "taskkill.exe"),
       ["/PID", String(child.pid), "/T", "/F"], { ...options, stdio: "ignore", timeout: 5000 });
     const checked = once(killer, "close").then(([code]) => {
-      if (code !== 0) throw new CliFailure("cleanup");
+      if (code !== 0) throw new CleanupFailure(["kill_exit"]);
     });
     await Promise.race([
       Promise.all([closed, checked]),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new CliFailure("cleanup")), 5500);
+        timer = setTimeout(() => reject(new CleanupFailure(["kill_timeout"])), 5500);
       }),
     ]);
-  } catch {
+  } catch (error) {
     try {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
     } catch { /* 정리 실패로 보고한다. */ }
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();
-    throw new CliFailure("cleanup");
+    throw error instanceof CleanupFailure ? error : new CleanupFailure(["kill_start"]);
   } finally {
     clearTimeout(timer);
   }
@@ -289,7 +290,7 @@ export interface ModelMonitor {
 }
 
 async function launch(command: Command, options: Launch, signal: AbortSignal, output: Output, accountOnly: boolean,
-  subscription: boolean, monitor?: ModelMonitor, afterStop?: () => Promise<void>) {
+  subscription: boolean, monitor?: ModelMonitor, afterStop?: () => Promise<void>, interrupt?: (error: CliFailure) => void) {
   if (command.purpose === "model") monitor?.beforeLaunch(command.provider);
   if (signal.aborted) throw new CliFailure("cancelled");
   const child = childProcess.spawn(command.executable, command.args, options);
@@ -304,8 +305,11 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
   let onStop!: (failure: CliFailure) => void;
   const interrupted = new Promise<CliFailure>(resolve => {
     onStop = failure => {
+      if (stopping) return;
       stopping = true;
       resolve(failure);
+      // 통신 오류가 트리 정리 중에 사라지지 않도록 기다리기 전에 양쪽을 중단한다.
+      if (failure.code !== "cancelled") interrupt?.(failure);
     };
   });
   const cancel = () => onStop(new CliFailure("cancelled"));
@@ -339,11 +343,14 @@ async function launch(command: Command, options: Launch, signal: AbortSignal, ou
     } catch { fail(); }
     const result = await Promise.race([interrupted, closed]);
     if (result instanceof CliFailure) {
-      if (child.pid) {
+      try {
         await stopTree(child, closed, options);
-        // 취소와 실제 종료가 먼저다. 정리를 확인하지 못하면 중단 후 경로를 조사하지 않는다.
-        await afterStop?.();
+      } catch (error) {
+        // 계정 대조처럼 스트림 실행기를 거치지 않는 경로에도 선행 사유를 전달한다.
+        throw new CleanupFailure(error instanceof CleanupFailure ? error.issues : ["unknown"], result);
       }
+      // 취소와 실제 종료가 먼저다. 정리를 확인하지 못하면 중단 후 경로를 조사하지 않는다.
+      await afterStop?.();
       throw result;
     }
     if (subscription && result !== 0) throw new CliFailure("account_unknown");
@@ -372,7 +379,7 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
   const trust = settings && { ...settings, executables: { ...settings.executables }, profiles: { ...settings.profiles } };
   return {
     mode: "live",
-    async run(command, signal, output) {
+    async run(command, signal, output, events) {
       const { provider, purpose, executable, input } = command;
       if (signal.aborted) throw new CliFailure("cancelled");
       if (process.platform !== "win32" || !trust || !["codex", "claude"].includes(provider) ||
@@ -393,6 +400,7 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
       const taskkill = path.join(system32, "taskkill.exe");
       let owned: { cwd: string; root: BigIntStats; original: BigIntStats } | undefined;
       let launching = false;
+      let preceding: CliFailure | undefined;
       try {
         await checkParents(workRoot);
         const root = await verifyPath(workRoot);
@@ -405,7 +413,7 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
         if (signal.aborted) throw new CliFailure("cancelled");
         const cwd = await fs.mkdtemp(path.join(workRoot, "ai-collab-"));
         if (!localPath(cwd) || path.dirname(cwd) !== workRoot || !/^ai-collab-[a-z0-9]{6}$/i.test(path.basename(cwd))) {
-          throw new CliFailure("cleanup");
+          throw new CleanupFailure(["workspace_create"]);
         }
         await verifyPath(workRoot, false, root);
         const original = await verifyPath(cwd);
@@ -444,7 +452,8 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
           } : undefined;
         launching = true;
         const exit = await launch({ provider, purpose, executable, args: queryArgs, input: query.input },
-          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription, monitor, afterStop);
+          { cwd, env, windowsHide: true, shell: false }, signal, output, accountOnly, subscription, monitor, afterStop, events?.interrupt);
+        if (purpose === "model") events?.closed(exit);
         if (provider === "claude") {
           await verifyPath(workRoot, false, root);
           await verifyPath(cwd, false, original);
@@ -454,16 +463,22 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
         }
         return exit;
       } catch (error) {
-        if (error instanceof CliFailure) throw error;
-        throw new CliFailure(launching ? "process" : "denied");
+        preceding = error instanceof CliFailure ? error : new CliFailure(launching ? "process" : "denied");
+        if (preceding.code !== "cancelled") events?.interrupt(preceding);
+        throw preceding;
       } finally {
         if (owned) {
+          let stage: CleanupIssue = "workspace_check";
           try {
             await verifyPath(workRoot, false, owned.root);
             await verifyPath(owned.cwd, false, owned.original);
+            stage = "workspace_remove";
             await fs.rm(owned.cwd, { recursive: true, maxRetries: 2 });
           } catch {
-            throw new CliFailure("cleanup");
+            if (preceding instanceof CleanupFailure) {
+              throw new CleanupFailure([...preceding.issues, stage], preceding.primary);
+            }
+            throw new CleanupFailure([stage], preceding);
           }
         }
       }
