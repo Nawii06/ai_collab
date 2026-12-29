@@ -24,7 +24,7 @@ const block = { type: "text", text: "합성비공개 ui.render tool_use" };
 const assistant = { type: "assistant", message: { content: [block], stop_reason: "end_turn" }, ...meta(4) };
 const result = { type: "result", subtype: "success", is_error: false, result: answer, ...meta(5) };
 const valid = [notice, init, rate, assistant, result];
-const privateFields = /합성비공개|00000000-0000-|ui_invalidate|ui\.render|session_id|uuid|prompts_screened|unhooked|instances/;
+const privateFields = /합성비공개|00000000-0000-|ui_invalidate|ui\.render|session_id|uuid|prompts_screened|unhooked|instances|written_at|2032-02/;
 const lines = (rows: unknown[], newline = "\n") =>
   rows.map(row => typeof row === "string" ? row : JSON.stringify(row)).join(newline);
 
@@ -43,6 +43,78 @@ function rejected(rows: unknown[], expected: { code?: string; origin?: string; s
   assert.throws(() => stream.write(Buffer.from(lines([init, result]))), { code: "malformed" });
   assert.throws(() => stream.finish(0), { code: "malformed" });
 }
+
+const baseTime = Date.parse("2032-02-29T01:02:03.456Z");
+const iso = (offset = 0) => new Date(baseTime + offset).toISOString();
+const timed = valid.map((row, i) => ({ ...row, written_at: iso(i) }));
+
+test("T02-B | BUG-014 기록 시각이 있는 갱신과 정상 응답을 분할 수신해도 숫자만 확정한다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  for (const [separator, tail] of [["\n", ""], ["\r\n", "\r\n"]] as const) {
+    const data = Buffer.from(lines(timed, separator) + tail);
+    for (let pos = 0; pos <= data.length; pos++) {
+      now = baseTime;
+      const stream = new CliStream("claude", true);
+      now += 4;
+      stream.write(data.subarray(0, pos));
+      stream.write(data.subarray(pos));
+      assert.equal(stream.finish(0), answer);
+      assert.deepEqual(stream.claudeTrace, { refresh: true, timedRefresh: true, stage: "assistant", result: true });
+    }
+  }
+  now = baseTime;
+  for (const rows of [[timed[0], init, result], [notice, { ...init, written_at: iso() }, result],
+    valid.map(row => ({ ...row, written_at: iso() })), [timed[0], init,
+      { ...assistant, message: { content: [{ type: "text", text: '{"written_at":"합성비공개"}' }] } }, result]]) {
+    const stream = new CliStream("claude", true);
+    stream.write(Buffer.from(lines(rows)));
+    assert.equal(stream.finish(0), answer);
+  }
+  rejected([timed[0]], { origin: "missing_init" });
+  rejected([timed[0], timed[0]], { origin: "refresh_order" });
+  rejected([init, timed[0]], { origin: "refresh_order" });
+});
+
+test("T02-B | BUG-014 윤일·표기·중첩·혼합·중복 시각 위장을 차단하고 값은 진단에서 폐기한다", t => {
+  t.mock.method(Date, "now", () => baseTime);
+  for (const value of [null, true, baseTime, {}, [], "", "합성비공개", "2032-02-30T01:02:03.456Z",
+    "2032-02-29T24:00:00.000Z", "2032-02-29T01:02:60.456Z", iso().toLowerCase(),
+    iso().replace("Z", "+00:00"), iso().replace(".456", ""), iso() + "\n", iso().replace("2", "２")]) {
+    for (let i = 0; i < valid.length; i++) {
+      rejected(valid.map((row, j) => i === j ? { ...row, written_at: value } : row), { origin: "write_time" });
+    }
+  }
+  const encoded = JSON.stringify(timed[0]);
+  rejected([encoded.replace("written_at", "\\u0077ritten_at")], { origin: "write_time" });
+  rejected([encoded.replace("2032", "\\u0032032")], { origin: "write_time" });
+  rejected([encoded.replace("{", '{"\\u0077ritten_at":null,')], { origin: "duplicate_field" });
+  rejected([timed[0], init, { ...result, metadata: { written_at: iso() } }], { origin: "write_time" });
+  rejected([timed[0], init, { ...result, timestamp: iso(), written_at: iso() }], { origin: "write_time" });
+  for (const change of [{ writtenAt: iso() }, { timestamp: iso() }, { unhooked: [] }, { prompts_screened: false },
+    { instances: [] }, { fixtureSecret: "합성비공개" }, { event: "tool.offer" }]) {
+    rejected([{ ...timed[0], ...change }, init, result], { origin: "event_subtype" });
+  }
+  rejected([timed[0], { ...init, written_at: iso(), unknown: true }], { origin: "refresh_init" });
+  rejected([timed[0], init, { ...result, written_at: iso(), uuid: notice.uuid }], { origin: "refresh_session" });
+  rejected([timed[0], init, { ...result, written_at: iso(), session_id: id(8) }], { origin: "refresh_session" });
+});
+
+test("T02-B | BUG-014 요청 이전·미래·역순 시각은 거부하고 시각 생략으로 순서를 초기화하지 않는다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  for (const offset of [-1, 1]) {
+    rejected([{ ...notice, written_at: iso(offset) }], { origin: "write_order" });
+    rejected([notice, init, { ...result, written_at: iso(offset) }], { origin: "write_order" });
+  }
+  const stream = new CliStream("claude", true);
+  now += 10;
+  stream.write(Buffer.from(lines([timed[0], timed[1], rate, assistant]) + "\n"));
+  assert.throws(() => stream.write(Buffer.from(lines([{ ...result, written_at: iso() }]) + "\n")),
+    { origin: "write_order" });
+  assert.equal(stream.claudeTrace.result, false);
+  assert.throws(() => stream.finish(0), { code: "malformed" });
+});
 
 test("T02-B | BUG-014 첫 갱신 뒤 정상 응답은 UTF-8의 모든 분할 위치에서 개행·EOF에 관계없이 최종 결과만 반환한다", () => {
   for (const [sep, tail] of [["\r\n", "\r\n"], ["\n", ""]] as const) {
@@ -186,7 +258,7 @@ test("T02-B | BUG-014 갱신 대기 중 표준 오류·취소와 초기화 실�
   }
 });
 
-test("T02-B | BUG-014 정상 모의 협업은 요청마다 다시 초기화하고 합성 예산의 검산된 숫자만 전달한다", async () => {
+async function verifyExchange(rows: unknown[]) {
   const providers: string[] = [];
   const driver = new MockProcess(command => {
     if (command.purpose === "auth") return simulate(command);
@@ -195,7 +267,7 @@ test("T02-B | BUG-014 정상 모의 협업은 요청마다 다시 초기화하�
     assert.doesNotMatch(command.input, /공유 금지|note|모든 파일/);
     if (providers.length === 3) assert.ok(command.input.includes('{"eligible":10,"amount":20000000}'));
     if (providers.length === 4) assert.ok(command.input.includes(answer));
-    if (command.provider === "claude") return output(lines(valid));
+    if (command.provider === "claude") return output(lines(rows));
     return { chunks: simulate(command).chunks.filter(chunk => chunk.channel === "stdout"), exitCode: 0, waitMs: 5 };
   }, { strictModelOutput: true });
   const report = await runMockTrial(driver, ready);
@@ -207,10 +279,27 @@ test("T02-B | BUG-014 정상 모의 협업은 요청마다 다시 초기화하�
   assert.doesNotMatch(JSON.stringify(report), privateFields);
   assert.equal(driver.peak, 2);
   assert.equal(driver.active, 0);
+}
+
+test("T02-B | BUG-014 정상 모의 협업은 요청마다 다시 초기화하고 합성 예산의 검산된 숫자만 전달한다", async () => {
+  await verifyExchange(valid);
 });
 
-test("T02-B | BUG-014 병렬 단계에서 갱신 위장·도구·한도·과금 신호가 오면 양쪽을 중단하고 교환·재시도를 막는다", async () => {
+test("T02-B | BUG-014 시각이 있는 두 검토도 매번 초기화하며 시각과 식별자를 전달하지 않는다", async t => {
+  t.mock.method(Date, "now", () => baseTime);
+  await verifyExchange(valid.map(row => ({ ...row, written_at: iso() })));
+});
+
+test("T02-B | BUG-014 병렬 단계에서 갱신 위장·도구·한도·과금 신호가 오면 양쪽을 중단하고 교환·재시도를 막는다", async t => {
+  t.mock.method(Date, "now", () => baseTime);
   for (const [rows, code, origin] of [
+    [[{ ...notice, written_at: "합성비공개" }], "unexpected", "write_time"],
+    [[timed[0], init, { ...result, written_at: iso(-1) }], "unexpected", "write_order"],
+    [[{ ...timed[0], unknown: "합성비공개" }], "unexpected", "event_subtype"],
+    [[{ ...notice, written_at: null, agent_id: "합성비공개" }], "tool", "stdout"],
+    [[timed[0], { ...init, written_at: iso(), tools: ["합성비공개"] }], "tool", "stdout"],
+    [[timed[0], init, { ...rate, written_at: false, rate_limit_info: { status: "rejected" } }], "limit", "stdout"],
+    [[timed[0], { ...init, written_at: {}, fast_mode_state: "on" }], "billing", "stdout"],
     [[{ ...notice, unhooked: [] }, init], "unexpected", "event_subtype"],
     [[notice, notice, init], "unexpected", "refresh_order"],
     [[notice, { ...init, unknown: "합성비공개" }], "unexpected", "refresh_init"],

@@ -12,6 +12,7 @@ import {
   codexSubscriptionOptions, matchesCliVersion,
 } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
+import { CliStream } from "../dist/providers/stream.js";
 import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
 import { parseAuth } from "../dist/providers/readiness.js";
 
@@ -62,7 +63,35 @@ async function verifyCodexSettings(exe, cwd, env, features) {
   }
 }
 
-async function test(root, systemRoot, executables) {
+// 별도 선택 시험 전용. 프롬프트·초기화 요청 없이 빈 파이프를 즉시 닫는다.
+// CLI가 스스로 내보내는 첫 줄만 대조한다. 실계정·모델 경로와 자동 사전 검사에서는 호출하지 않는다.
+function verifyEmptyRefresh(exe, env, cwd) {
+  const args = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    ...claudeIsolation(), "--disable-slash-commands", "--no-session-persistence", ...claudeModelOptions()];
+  check(!args.includes("-p") && !args.includes("--print"));
+  const stream = new CliStream("claude", true);
+  const probe = spawnSync(exe, args, {
+    cwd, env, input: Buffer.alloc(0), shell: false, windowsHide: true, timeout: 8000, maxBuffer: 16384,
+  });
+  try {
+    check(!probe.error && probe.status === 0 && probe.stderr.length === 0);
+    check(probe.stdout.indexOf(10) > 0 && probe.stdout.indexOf(10) === probe.stdout.length - 1);
+    stream.write(probe.stdout);
+    const trace = stream.claudeTrace;
+    check(trace.refresh && trace.timedRefresh && trace.stage === "none" && !trace.result);
+    let missingInit = false;
+    try { stream.finish(0); }
+    catch (error) { missingInit = error instanceof CliFailure && error.origin === "missing_init"; }
+    check(missingInit);
+    console.log("claude 빈 입력 · 기록 시각을 포함한 첫 갱신 확인 · 초기화 없는 정상 종료는 결과로 거부");
+  } finally {
+    stream.discard();
+    probe.stdout?.fill(0);
+    probe.stderr?.fill(0);
+  }
+}
+
+async function test(root, systemRoot, executables, checkRefresh) {
   const profiles = { codex: join(root, "profile-a"), claude: join(root, "profile-b") };
   const workRoot = join(root, "work");
   const scratch = join(root, "temp");
@@ -176,6 +205,13 @@ async function test(root, systemRoot, executables) {
       if (arg.startsWith("--")) check(supported.has(arg));
     }
     console.log(provider, checkedVersions[provider], "서명·버전·격리 옵션 확인");
+    if (!codex && checkRefresh) {
+      check(supported.has("--input-format"));
+      const blank = { ...trust, workRoot: scratch };
+      await checkProfileLayout(blank, "claude");
+      try { verifyEmptyRefresh(exe, env, scratch); }
+      finally { await checkProfileLayout(blank, "claude"); }
+    }
     const command = { provider, purpose: "auth", executable: exe, args: cliArgs(provider, "auth"), input: "" };
     const status = { stdout: "", stderr: "" };
     const exit = await windowsDriver(trust).run(command, AbortSignal.timeout(20000), (channel, chunk) => {
@@ -214,8 +250,9 @@ async function test(root, systemRoot, executables) {
 }
 
 async function main() {
-  check(process.platform === "win32" && process.argv.length === 6);
-  const [systemRoot, codex, claude, parent] = process.argv.slice(2).map(p => realpathSync.native(p));
+  const checkRefresh = process.argv.length === 7 && process.argv[6] === "--check-refresh";
+  check(process.platform === "win32" && (process.argv.length === 6 || checkRefresh));
+  const [systemRoot, codex, claude, parent] = process.argv.slice(2, 6).map(p => realpathSync.native(p));
   const volume = parse(systemRoot).root;
   check(/^[A-Z]:\\$/i.test(volume));
   // 사용자 홈·프로젝트 상위의 자동 지침이 섞이지 않는 일회용 로컬 경로.
@@ -223,7 +260,7 @@ async function main() {
   const root = mkdtempSync(join(parent, "ai-collab-isolation-"));
   const owned = lstatSync(root, { bigint: true });
   try {
-    await test(root, systemRoot, { codex, claude });
+    await test(root, systemRoot, { codex, claude }, checkRefresh);
   } finally {
     const now = lstatSync(root, { bigint: true });
     check(now.isDirectory() && !now.isSymbolicLink() && now.dev === owned.dev && now.ino === owned.ino &&

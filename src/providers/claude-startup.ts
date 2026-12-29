@@ -13,16 +13,37 @@ function isUuid(value: unknown): value is string {
 }
 
 const refreshFields = ["type", "subtype", "event", "uuid", "session_id"];
+const hasExtra = (row: Row) => Object.keys(row).some(key => key !== "written_at" && !refreshFields.includes(key));
 const tooLong = (line: string) => line.length > 256;
 const hasEscape = (line: string) => line.includes("\\");
+export const writeTimeWidth = "YYYY-MM-DDTHH:mm:ss.sssZ".length;
+
+// 설치본이 표준 출력에 붙이는 선택적 기록 시각이다. 로컬 수신 시각이나 세션 검사를 대체하지 않는다.
+// 동일 밀리초에 여러 사건이 올 수 있다. 시각이 없는 사건도 이전 하한을 초기화하지 않는다.
+export function checkWriteTime(row: Row, floor: number): number {
+  if (!Object.hasOwn(row, "written_at")) return floor;
+  const value = row.written_at;
+  if (checkedVersions.claude !== "2.1.356" || Object.hasOwn(row, "timestamp") ||
+      typeof value !== "string" || value.length !== writeTimeWidth ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
+    throw CliFailure.unexpected("write_time");
+  }
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== value) {
+    throw CliFailure.unexpected("write_time");
+  }
+  if (time < floor || time > Date.now()) throw CliFailure.unexpected("write_order");
+  return time;
+}
 
 // 이미 위험 검사와 중복 키 검사를 마친 JSON 객체만 받는다. 원문 보정이나 진단 결과로 승인하지 않는다.
-export function readRefresh(row: Row, line: string): RefreshSession | undefined {
+export function readRefresh(row: Row, line: string, floor: number) {
   if (checkedVersions.claude !== "2.1.356" || row.type !== "system" || row.subtype !== "ui_invalidate" ||
       row.event !== "ui.render" || tooLong(line) || hasEscape(line) ||
-      Object.keys(row).length !== refreshFields.length || !refreshFields.every(k => Object.hasOwn(row, k)) ||
+      hasExtra(row) || !refreshFields.every(k => Object.hasOwn(row, k)) ||
       !isUuid(row.uuid) || !isUuid(row.session_id) || row.uuid === row.session_id) return undefined;
-  return { session: row.session_id, seen: new Set([row.uuid]) };
+  const state: RefreshSession = { session: row.session_id, seen: new Set([row.uuid]) };
+  return { state, floor: checkWriteTime(row, floor), timed: Object.hasOwn(row, "written_at") };
 }
 
 // 첫 갱신을 거부한 뒤에만 호출한다. 원래 줄의 이스케이프·길이와 파싱된 값의 형식은 독립적이다.
@@ -31,7 +52,7 @@ export function rejectedRefreshIssues(row: Row, line: string): readonly RefreshI
   const issues: RefreshIssue[] = [];
   const event = Object.getOwnPropertyDescriptor(row, "uuid");
   const session = Object.getOwnPropertyDescriptor(row, "session_id");
-  if (Object.keys(row).some(key => !refreshFields.includes(key))) issues.push("extra");
+  if (hasExtra(row)) issues.push("extra");
   if (tooLong(line)) issues.push("overLength");
   if (hasEscape(line)) issues.push("escaped");
   if (event && !isUuid(event.value)) issues.push("eventFormat");
@@ -49,7 +70,7 @@ const optionalLists = ["agents", "terminal_slash_commands", "plugin_errors", "mc
 const lists = [...requiredLists, ...optionalLists];
 const initOnly = [...lists, "apiKeySource", "permissionMode", "capabilities", "claude_code_version"];
 const initFields = new Set([...initOnly, "type", "subtype", "uuid", "session_id", "cwd", "model",
-  "effort", "output_style", "fast_mode_state", "fast_mode_disabled_reason"]);
+  "effort", "output_style", "fast_mode_state", "fast_mode_disabled_reason", "written_at"]);
 const controlFields = ["event", "instances", "prompts_screened", "unhooked", "tool_use", "tool_calls", "tool_result"];
 
 // 판정된 정상 사건과 정해진 제어 위치에 다른 사건의 표지를 섞을 수 없다. 본문 문자열은 검사하지 않는다.

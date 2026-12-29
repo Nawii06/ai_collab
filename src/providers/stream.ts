@@ -1,7 +1,10 @@
 import type { Provider } from "../core/contracts.ts";
 import type { StderrStage } from "./codex-stderr.ts";
 import { rejectedClaudeDetail, type ClaudeDetail, type ClaudeStage } from "./claude-subtype.ts";
-import { checkControlFields, checkRefreshSession, readRefresh, rejectedRefreshIssues, type RefreshSession } from "./claude-startup.ts";
+import {
+  checkControlFields, checkRefreshSession, checkWriteTime, readRefresh, rejectedRefreshIssues, writeTimeWidth,
+  type RefreshSession,
+} from "./claude-startup.ts";
 import { CliFailure } from "./failure.ts";
 import { fixedModels } from "./isolation.ts";
 
@@ -206,6 +209,7 @@ function checkClaudeEvent(row: Row): void {
 // 파싱 후 마지막 값만 남으므로 검사가 끝나기 전에 원래 키의 경계를 대조한다.
 function checkClaudeKeys(line: string): void {
   const stack: (string | Set<string> | undefined)[] = [];
+  let invalidTime = false;
   for (let i = 0; i < line.length; i++) {
     if (line[i] === "{") stack.push(undefined);
     else if (line[i] === "}") stack.pop();
@@ -224,6 +228,14 @@ function checkClaudeKeys(line: string): void {
       // 전송된 이름은 이 호출에서만 비교한다. \u로 표기한 같은 이름도 중복이다.
       const name: string = escaped ? JSON.parse(line.slice(start, i + 1)) : line.slice(start + 1, i);
       const index = stack.length - 1;
+      // 최상위 메타데이터만 허용한다. 본문 문자열 안에 나온 표지는 JSON 키가 아니다.
+      if (name === "written_at") {
+        let value = next + 1;
+        while (line[value] === " " || line[value] === "\t" || line[value] === "\r") value++;
+        const end = value + 1 + writeTimeWidth;
+        if (index !== 0 || escaped || line[value] !== '"' || line[end] !== '"' ||
+            line.slice(value + 1, end).includes("\\")) invalidTime = true;
+      }
       const seen = stack[index];
       if (seen === undefined) stack[index] = name;
       else if (typeof seen === "string") {
@@ -235,6 +247,7 @@ function checkClaudeKeys(line: string): void {
       }
     }
   }
+  if (invalidTime) throw CliFailure.unexpected("write_time");
 }
 
 // T02-L은 고정된 비대화형 출력만 받는다. 위험 신호를 먼저 분류한 뒤
@@ -295,8 +308,9 @@ export class CliStream {
   #turnStarted = false;
   #codexStage: StderrStage = "none";
   #claudeStage: ClaudeStage = "none";
+  #writeFloor = Date.now();
   #refresh: RefreshSession | undefined;
-  #checkedRefresh = false;
+  #checkedRefresh: "base" | "timed" | undefined;
   #checkedResult = false;
   #complete = false;
   #closed = false;
@@ -318,7 +332,9 @@ export class CliStream {
 
   // 폐기 후에도 요청별 검사 지점만 남긴다. 초기화·최종 결과 검증 전후를 구분한다.
   get claudeTrace() {
-    return Object.freeze({ refresh: this.#checkedRefresh, stage: this.#claudeStage, result: this.#checkedResult });
+    return Object.freeze({ refresh: this.#checkedRefresh !== undefined,
+      ...(this.#checkedRefresh === "timed" ? { timedRefresh: true } : {}),
+      stage: this.#claudeStage, result: this.#checkedResult });
   }
 
   finish(exitCode: number | null): string {
@@ -336,6 +352,7 @@ export class CliStream {
   discard(): void {
     this.#closed = true;
     this.#refresh = undefined;
+    this.#writeFloor = 0;
     this.#pending = this.#answer = "";
   }
 
@@ -386,11 +403,12 @@ export class CliStream {
     if (this.#strict) {
       // 화면을 그리거나 응답을 보내지 않는다. 한 번만 다음 사건의 초기화를 기다리고 단계는 그대로 둔다.
       if (this.#provider === "claude" && row.type === "system" && row.subtype === "ui_invalidate") {
-        const notice = readRefresh(row, line);
+        const notice = readRefresh(row, line, this.#writeFloor);
         if (notice) {
           if (this.#refresh || this.#claudeStage !== "none") throw CliFailure.unexpected("refresh_order");
-          this.#refresh = notice;
-          this.#checkedRefresh = true;
+          this.#refresh = notice.state;
+          this.#writeFloor = notice.floor;
+          this.#checkedRefresh = notice.timed ? "timed" : "base";
           return;
         }
         if (row.event === "ui.render" && !this.#refresh && this.#claudeStage === "none") {
@@ -405,6 +423,7 @@ export class CliStream {
         if (isRow(row.rate_limit_info)) checkControlFields(row.rate_limit_info);
         if (this.#claudeStage === "none" && checked !== "init") throw CliFailure.unexpected("missing_init");
         if (this.#refresh) checkRefreshSession(this.#refresh, row, checked === "init");
+        this.#writeFloor = checkWriteTime(row, this.#writeFloor);
         if (row.type === "result") this.#checkedResult = true;
       }
       if (checked) this.#claudeStage = checked;

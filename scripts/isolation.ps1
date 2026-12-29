@@ -1,6 +1,8 @@
 ﻿# Windows PowerShell 5.1 · 공식 CLI 전용 격리 시험, 구독 로그인 및 계정 대조
-param([ValidateSet('test','login-codex','login-claude','check-codex','check-claude','accounts','subscription','trial-host')][string] $Action = 'test')
+param([ValidateSet('test','login-codex','login-claude','check-codex','check-claude','accounts','subscription','trial-host')][string] $Action = 'test',
+  [switch] $CheckRefresh)
 $ErrorActionPreference = 'Stop'
+if ($CheckRefresh -and $Action -ne 'test') { throw '빈 프로필 격리 시험에서만 갱신을 대조합니다.' }
 # 관리 정책을 읽거나 바꾸지 않는다. 정책이 있으면 로컬 격리 시험은 보류한다.
 foreach ($key in 'HKLM:\SOFTWARE\Policies\ClaudeCode', 'HKCU:\SOFTWARE\Policies\ClaudeCode') {
   if (Test-Path -LiteralPath $key) { throw 'Claude Code 관리 정책을 별도로 확인하세요.' }
@@ -105,7 +107,9 @@ try {
     [Console]::WriteLine(($verified | ConvertTo-Json -Compress))
     $handedOff = $true
   } elseif ($Action -eq 'test') {
-    & node (Join-Path $PSScriptRoot '..\tests\isolation.win.mjs') $windows $codex $claude $private
+    $testOptions = @()
+    if ($CheckRefresh) { $testOptions += '--check-refresh' }
+    & node (Join-Path $PSScriptRoot '..\tests\isolation.win.mjs') $windows $codex $claude $private @testOptions
   } else {
     & node (Join-Path $PSScriptRoot 'profiles.mjs') $Action $windows $codex $claude $local $private
   }

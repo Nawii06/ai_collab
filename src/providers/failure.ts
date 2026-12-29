@@ -47,6 +47,8 @@ const origins = {
   refresh_init: "표준 출력 · 화면 갱신 후 초기화 조건 불일치",
   refresh_session: "표준 출력 · 화면 갱신 후 세션 또는 사건 식별자 불일치",
   refresh_order: "표준 출력 · 화면 갱신 반복 또는 초기화 이후 수신",
+  write_time: "표준 출력 · Claude 기록 시각의 형식 또는 위치 불일치",
+  write_order: "표준 출력 · Claude 기록 시각이 실행 구간을 벗어나거나 역순",
   unexpected_control: "표준 출력 · 허용되지 않은 제어 필드",
   duplicate_field: "표준 출력 · 중복 JSON 필드",
   item_type: "표준 출력 · 응답 항목 종류",

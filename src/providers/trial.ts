@@ -267,9 +267,9 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
           "· 임시 플러그인 폴더", states[cache]);
       },
     });
-    driver.onClaudeTrace = ({ refresh, stage, result }) => {
+    driver.onClaudeTrace = ({ refresh, timedRefresh, stage, result }) => {
       const stages = { none: "없음", init: "초기화", rate_limit: "한도", assistant: "답변" };
-      console.log("[Claude 검사 통과 지점]", "첫 갱신", refresh ? "통과" : "통과 기록 없음",
+      console.log("[Claude 검사 통과 지점]", "첫 갱신", timedRefresh ? "기록 시각 포함 통과" : refresh ? "기본형 통과" : "통과 기록 없음",
         "· 마지막 단계", result ? "결과 사건" : stages[stage],
         "· 갱신 후 세션 대조", refresh && stage !== "none" ? "표시 단계까지 일치" : "통과 기록 없음");
     };
