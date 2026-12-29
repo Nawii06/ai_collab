@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join, parse } from "node:path";
 import { checkAccount } from "../dist/providers/account.js";
+import { closeUnconfirmed } from "../dist/providers/failure.js";
 import { checkedVersions, fixedModels, matchesCliVersion, subscriptionLogin } from "../dist/providers/isolation.js";
 import { execute } from "../dist/providers/process.js";
 import { signedOutDetail } from "../dist/providers/readiness.js";
@@ -93,6 +94,7 @@ async function main() {
   requireSafe(dirname(parent) === volume && /^ai-collab-private-[a-f0-9]{32}$/.test(basename(parent)));
   const workRoot = mkdtempSync(join(parent, "ai-collab-check-"));
   const owned = folder(workRoot);
+  let canRemove = true;
   try {
     for (const provider of ["codex", "claude"]) {
       if (action !== "accounts" && action !== "subscription" && action !== "login-" + provider && action !== "check-" + provider) continue;
@@ -109,13 +111,19 @@ async function main() {
         };
         console.error(provider, Object.hasOwn(reasons, error.code) ? reasons[error.code] : "준비 조건 미충족");
         process.exitCode = 1;
+        if (closeUnconfirmed(error)) {
+          canRemove = false;
+          break;
+        }
       }
     }
   } finally {
-    const current = folder(workRoot);
-    requireSafe(current.ino === owned.ino && current.dev === owned.dev && dirname(workRoot) === parent &&
-      /^ai-collab-check-[a-z0-9]{6}$/i.test(basename(workRoot)));
-    rmSync(workRoot, { recursive: true, maxRetries: 3, retryDelay: 150 });
+    if (canRemove) {
+      const current = folder(workRoot);
+      requireSafe(current.ino === owned.ino && current.dev === owned.dev && dirname(workRoot) === parent &&
+        /^ai-collab-check-[a-z0-9]{6}$/i.test(basename(workRoot)));
+      rmSync(workRoot, { recursive: true, maxRetries: 3, retryDelay: 150 });
+    }
   }
   console.log("모델 호출 0건 · 과금 조건은 별도 확인 필요 · 실연동 보류");
 }

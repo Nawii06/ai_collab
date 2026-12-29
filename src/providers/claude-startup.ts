@@ -1,5 +1,5 @@
 import { CliFailure } from "./failure.ts";
-import type { RefreshIssue } from "./claude-subtype.ts";
+import type { RefreshIssue, WriteOrderDetail } from "./claude-subtype.ts";
 import { checkedVersions, fixedModels } from "./isolation.ts";
 
 type Row = Record<string, unknown>;
@@ -20,7 +20,8 @@ export const writeTimeWidth = "YYYY-MM-DDTHH:mm:ss.sssZ".length;
 
 // 설치본이 표준 출력에 붙이는 선택적 기록 시각이다. 로컬 수신 시각이나 세션 검사를 대체하지 않는다.
 // 동일 밀리초에 여러 사건이 올 수 있다. 시각이 없는 사건도 이전 하한을 초기화하지 않는다.
-export function checkWriteTime(row: Row, floor: number): number {
+export function checkWriteTime(row: Row, event: WriteOrderDetail["event"], start: number, floor: number,
+  utc: () => number = Date.now): number {
   if (!Object.hasOwn(row, "written_at")) return floor;
   const value = row.written_at;
   if (checkedVersions.claude !== "2.1.356" || Object.hasOwn(row, "timestamp") ||
@@ -32,18 +33,24 @@ export function checkWriteTime(row: Row, floor: number): number {
   if (!Number.isFinite(time) || new Date(time).toISOString() !== value) {
     throw CliFailure.unexpected("write_time");
   }
-  if (time < floor || time > Date.now()) throw CliFailure.unexpected("write_order");
+  // 상한을 한 번만 읽는다. 하한보다 앞서면 유효한 구간이 없어 한쪽 방향을 추정할 수 없다.
+  const now = utc();
+  if (![start, floor, now].every(Number.isSafeInteger) || floor < start) throw CliFailure.unexpected("utc_clock");
+  if (now < floor) throw CliFailure.unexpected("write_order", { event, reason: "inverted_window" });
+  if (time < floor) {
+    throw CliFailure.unexpected("write_order", { event, reason: time < start ? "before_stream" : "regression" });
+  }
+  if (time > now) throw CliFailure.unexpected("write_order", { event, reason: "after_check" });
   return time;
 }
 
 // 이미 위험 검사와 중복 키 검사를 마친 JSON 객체만 받는다. 원문 보정이나 진단 결과로 승인하지 않는다.
-export function readRefresh(row: Row, line: string, floor: number) {
+export function readRefresh(row: Row, line: string): RefreshSession | undefined {
   if (checkedVersions.claude !== "2.1.356" || row.type !== "system" || row.subtype !== "ui_invalidate" ||
       row.event !== "ui.render" || tooLong(line) || hasEscape(line) ||
       hasExtra(row) || !refreshFields.every(k => Object.hasOwn(row, k)) ||
       !isUuid(row.uuid) || !isUuid(row.session_id) || row.uuid === row.session_id) return undefined;
-  const state: RefreshSession = { session: row.session_id, seen: new Set([row.uuid]) };
-  return { state, floor: checkWriteTime(row, floor), timed: Object.hasOwn(row, "written_at") };
+  return { session: row.session_id, seen: new Set([row.uuid]) };
 }
 
 // 첫 갱신을 거부한 뒤에만 호출한다. 원래 줄의 이스케이프·길이와 파싱된 값의 형식은 독립적이다.

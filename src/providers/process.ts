@@ -3,6 +3,7 @@ import { classifyCodexStderr } from "./codex-stderr.ts";
 import { CleanupFailure, CliFailure } from "./failure.ts";
 import { readAuth, type AuthReading } from "./readiness.ts";
 import { CliStream } from "./stream.ts";
+import { windowsUtc } from "./windows-utc.ts";
 import { claudeIsolation, claudeModelOptions, codexIsolation, codexModelOptions } from "./isolation.ts";
 
 export type Command = Readonly<{
@@ -81,7 +82,7 @@ export async function execute(
   const { provider, purpose } = request;
   const command = { ...request, args: cliArgs(provider, purpose) };
   const strict = purpose === "model" && (driver.mode === "live" || driver.strictModelOutput === true);
-  const stream = new CliStream(provider, strict);
+  const stream = new CliStream(provider, strict, driver.mode === "live" ? windowsUtc.now : Date.now);
   const controller = new AbortController();
   const stderr: Buffer[] = [];
   const authOutput: Buffer[] = [];

@@ -116,7 +116,14 @@ try {
   $result = $LASTEXITCODE
 } finally {
   # Node가 자체 시험 자료를 회수한 뒤 빈 상위 폴더만 정리한다.
-  if (!$handedOff) { [IO.Directory]::Delete($private, $false) }
+  if (!$handedOff) {
+    try { [IO.Directory]::Delete($private, $false) }
+    catch {
+      # 닫힘 미확인 등으로 하위 폴더가 남아도 경로·원본 예외를 출력하거나 재귀 삭제하지 않는다.
+      [Console]::Error.WriteLine('격리 상위 폴더 회수 보류 · 정리 상태를 확인하세요.')
+      $result = 1
+    }
+  }
 }
 if ($Action.StartsWith('login-') -and $result -ne 0) {
   [void](Read-Host '로그인이 완료되지 않았습니다. Enter를 누르면 닫습니다')

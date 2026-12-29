@@ -4,6 +4,7 @@ import { prepareRunner } from "../src/providers/cli.ts";
 import { CliFailure } from "../src/providers/failure.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
 import { execute, limits, type ProcessDriver } from "../src/providers/process.ts";
+import { windowsUtc } from "../src/providers/windows-utc.ts";
 import { output, response, simulate } from "./fixtures/cli.ts";
 import { ready } from "./fixtures/readiness.ts";
 
@@ -374,7 +375,8 @@ test("T02-B | BUG-013 세부 분류에 외부 값·상속 이름·부가 필드�
   }
 });
 
-test("T02-B | 실연동 정책 대역은 미확인 사건·진단·손상 신호에서 상대 중단을 즉시 요청한다", async () => {
+test("T02-B | 실연동 정책 대역은 미확인 사건·진단·손상 신호에서 상대 중단을 즉시 요청한다", async t => {
+  t.mock.method(windowsUtc, "now", Date.now);
   for (const [provider, channel, line, expected, origin] of [
     ["codex", "stdout", '{"type":"future.notice","detail":"비공개"}', "unexpected", "event_type"],
     ["codex", "stdout", '{"type":"thread.started","subtype":"future"}', "unexpected", "event_subtype"],
@@ -458,7 +460,8 @@ test("T02-B | 외부 문자열이나 객체를 진단 분류로 사용할 수 �
   }
 });
 
-test("T02-B | 실연동 정책 대역에서 정상적인 초기화·추론·본문·완료를 수락한다", async () => {
+test("T02-B | 실연동 정책 대역에서 정상적인 초기화·추론·본문·완료를 수락한다", async t => {
+  t.mock.method(windowsUtc, "now", Date.now);
   const events = {
     codex: [{ type: "thread.started" }, { type: "turn.started" }, { type: "item.started", item: { type: "reasoning" } },
       { type: "item.completed", item: { type: "agent_message", text: "합성" } }, { type: "turn.completed" }],

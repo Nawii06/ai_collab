@@ -6,14 +6,15 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, w
 import { basename, dirname, join, parse } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { accountQuery } from "../dist/providers/account.js";
-import { CliFailure } from "../dist/providers/failure.js";
+import { CleanupFailure, cleanupLabels, CliFailure, closeUnconfirmed } from "../dist/providers/failure.js";
 import {
   checkedVersions, claudeIsolation, claudeModelOptions, claudeStreamHelpProblem, codexExecHelpProblem, codexIsolation, codexIsolationProblem,
   codexSubscriptionOptions, matchesCliVersion,
 } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
 import { CliStream } from "../dist/providers/stream.js";
-import { checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
+import { windowsUtc } from "../dist/providers/windows-utc.js";
+import { checkProfileLayout, isolatedEnv, loginEnv, stopTree, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
 import { parseAuth } from "../dist/providers/readiness.js";
 
 function check(ok) {
@@ -65,30 +66,32 @@ async function verifyCodexSettings(exe, cwd, env, features) {
 
 // 별도 선택 시험 전용. 프롬프트·초기화 요청 없이 빈 파이프를 즉시 닫는다.
 // CLI가 스스로 내보내는 첫 줄만 대조한다. 실계정·모델 경로와 자동 사전 검사에서는 호출하지 않는다.
-function verifyEmptyRefresh(exe, env, cwd) {
+async function verifyEmptyRefresh(exe, env, cwd) {
+  const { receiveEmptyRefresh } = await import("./fixtures/empty-refresh.ts");
   const args = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     ...claudeIsolation(), "--disable-slash-commands", "--no-session-persistence", ...claudeModelOptions()];
   check(!args.includes("-p") && !args.includes("--print"));
-  const stream = new CliStream("claude", true);
-  const probe = spawnSync(exe, args, {
-    cwd, env, input: Buffer.alloc(0), shell: false, windowsHide: true, timeout: 8000, maxBuffer: 16384,
-  });
-  try {
-    check(!probe.error && probe.status === 0 && probe.stderr.length === 0);
-    check(probe.stdout.indexOf(10) > 0 && probe.stdout.indexOf(10) === probe.stdout.length - 1);
-    stream.write(probe.stdout);
-    const trace = stream.claudeTrace;
-    check(trace.refresh && trace.timedRefresh && trace.stage === "none" && !trace.result);
-    let missingInit = false;
-    try { stream.finish(0); }
-    catch (error) { missingInit = error instanceof CliFailure && error.origin === "missing_init"; }
-    check(missingInit);
-    console.log("claude 빈 입력 · 기록 시각을 포함한 첫 갱신 확인 · 초기화 없는 정상 종료는 결과로 거부");
-  } finally {
-    stream.discard();
-    probe.stdout?.fill(0);
-    probe.stderr?.fill(0);
+  const system32 = join(env.SystemRoot, "System32");
+  const killer = join(system32, "taskkill.exe");
+  check(env.PATH === system32 && realpathSync.native(system32) === system32 && realpathSync.native(killer) === killer);
+  check(lstatSync(system32).isDirectory() && lstatSync(killer).isFile());
+  const options = { cwd, env, shell: false, windowsHide: true };
+  const stream = new CliStream("claude", true, windowsUtc.now);
+  const child = spawn(exe, args, options);
+  const result = await receiveEmptyRefresh(child, stream, { CliFailure, CleanupFailure },
+    closed => stopTree(child, closed, options));
+  if (result.beforeExit !== undefined) {
+    console.log("claude 빈 입력 · 첫 줄 수신", result.beforeExit ? "종료 신호 전" : "종료 신호 후");
   }
+  if (result.failure) {
+    console.error("claude 빈 입력 · 최초 중단", result.failure.message);
+    if (result.cleanup.length) {
+      console.error("claude 빈 입력 · 정리 실패", result.cleanup.map(issue => cleanupLabels[issue]).join(" · "));
+      throw new CleanupFailure(result.cleanup, result.failure);
+    }
+    throw result.failure;
+  }
+  console.log("claude 빈 입력 · 실시간 단일 갱신과 기록 시각 통과 · 초기화 없는 종료는 결과로 거부");
 }
 
 async function test(root, systemRoot, executables, checkRefresh) {
@@ -209,8 +212,15 @@ async function test(root, systemRoot, executables, checkRefresh) {
       check(supported.has("--input-format"));
       const blank = { ...trust, workRoot: scratch };
       await checkProfileLayout(blank, "claude");
-      try { verifyEmptyRefresh(exe, env, scratch); }
-      finally { await checkProfileLayout(blank, "claude"); }
+      try { await verifyEmptyRefresh(exe, env, scratch); }
+      catch (error) {
+        if (!closeUnconfirmed(error)) {
+          try { await checkProfileLayout(blank, "claude"); }
+          catch { console.error("claude 빈 입력 · 중단 후 격리 확인 실패"); }
+        }
+        throw error;
+      }
+      await checkProfileLayout(blank, "claude");
     }
     const command = { provider, purpose: "auth", executable: exe, args: cliArgs(provider, "auth"), input: "" };
     const status = { stdout: "", stderr: "" };
@@ -259,13 +269,19 @@ async function main() {
   check(dirname(parent) === volume && /^ai-collab-private-[a-f0-9]{32}$/.test(basename(parent)));
   const root = mkdtempSync(join(parent, "ai-collab-isolation-"));
   const owned = lstatSync(root, { bigint: true });
+  let canRemove = true;
   try {
     await test(root, systemRoot, { codex, claude }, checkRefresh);
+  } catch (error) {
+    canRemove = !closeUnconfirmed(error);
+    throw error;
   } finally {
-    const now = lstatSync(root, { bigint: true });
-    check(now.isDirectory() && !now.isSymbolicLink() && now.dev === owned.dev && now.ino === owned.ino &&
-      realpathSync.native(root) === root && dirname(root) === parent && /^ai-collab-isolation-[a-z0-9]{6}$/i.test(basename(root)));
-    rmSync(root, { recursive: true, maxRetries: 3, retryDelay: 150 });
+    if (canRemove) {
+      const now = lstatSync(root, { bigint: true });
+      check(now.isDirectory() && !now.isSymbolicLink() && now.dev === owned.dev && now.ino === owned.ino &&
+        realpathSync.native(root) === root && dirname(root) === parent && /^ai-collab-isolation-[a-z0-9]{6}$/i.test(basename(root)));
+      rmSync(root, { recursive: true, maxRetries: 3, retryDelay: 150 });
+    }
   }
   console.log("격리 시험 통과 · 상위 지침 차단 · 모델 호출 0건 · 임시 자료 정리");
 }

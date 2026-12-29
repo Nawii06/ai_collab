@@ -1,5 +1,7 @@
 import { describe, safeDetail, type StderrDetail } from "./codex-stderr.ts";
-import { describeClaude, safeClaudeDetail, type ClaudeDetail } from "./claude-subtype.ts";
+import {
+  describeClaude, describeWriteOrder, safeClaudeDetail, safeWriteOrder, type ClaudeDetail, type WriteOrderDetail,
+} from "./claude-subtype.ts";
 
 const messages = {
   malformed: "CLI 응답의 문자 인코딩 또는 JSON 형식이 잘못됐습니다.",
@@ -34,6 +36,7 @@ export const cleanupLabels = Object.freeze({
   kill_start: "종료 도구 실행 실패",
   kill_exit: "종료 도구 비정상 종료",
   kill_timeout: "트리 종료 확인 시간 초과",
+  close_timeout: "자식 프로세스 닫힘 미확인 · 임시 폴더 회수 보류",
   workspace_create: "임시 작업 경로 생성 확인 실패",
   workspace_check: "회수 전 작업 경로 재검증 실패",
   workspace_remove: "임시 작업 폴더 제거 실패",
@@ -62,6 +65,7 @@ const origins = {
   refresh_session: "표준 출력 · 화면 갱신 후 세션 또는 사건 식별자 불일치",
   refresh_order: "표준 출력 · 화면 갱신 반복 또는 초기화 이후 수신",
   write_time: "표준 출력 · Claude 기록 시각의 형식 또는 위치 불일치",
+  utc_clock: "Windows UTC 시각을 확인할 수 없거나 검사 시계가 역행함",
   write_order: "표준 출력 · Claude 기록 시각이 실행 구간을 벗어나거나 역순",
   unexpected_control: "표준 출력 · 허용되지 않은 제어 필드",
   duplicate_field: "표준 출력 · 중복 JSON 필드",
@@ -82,32 +86,38 @@ export class CliFailure extends Error {
   readonly origin: FailureOrigin | undefined;
   readonly stderrDetail: StderrDetail | undefined;
   readonly claudeDetail: ClaudeDetail | undefined;
+  readonly writeOrder: WriteOrderDetail | undefined;
 
-  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin, detail?: StderrDetail, claude?: ClaudeDetail) {
+  constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin, detail?: StderrDetail,
+    claude?: ClaudeDetail | WriteOrderDetail) {
     const safeCode = typeof code === "string" && Object.hasOwn(messages, code) ? code : "process";
     const signalKind = safeCode === "tool" && typeof kind === "string" && Object.hasOwn(toolSignals, kind)
       ? kind : undefined;
     const source = typeof origin === "string" && Object.hasOwn(origins, origin) ? origin : undefined;
     const stderrDetail = safeCode === "unexpected" && source === "stderr" ? safeDetail(detail) : undefined;
     const claudeDetail = safeCode === "unexpected" && source === "event_subtype" ? safeClaudeDetail(claude) : undefined;
+    const writeOrder = safeCode === "unexpected" && source === "write_order" ? safeWriteOrder(claude) : undefined;
     super(messages[safeCode] + (signalKind ? " (" + toolSignals[signalKind] + ")" : "") +
       (stderrDetail ? " (" + describe(stderrDetail) + ")" : "") +
       (claudeDetail ? " (" + describeClaude(claudeDetail) + ")" : "") +
-      (source ? " [" + origins[source] + "]" : ""));
+      (writeOrder ? " [표준 출력 · Claude 기록 시각 · " + describeWriteOrder(writeOrder) + "]" :
+        source ? " [" + origins[source] + "]" : ""));
     this.code = safeCode;
     this.signalKind = signalKind;
     this.origin = source;
     this.stderrDetail = stderrDetail;
     this.claudeDetail = claudeDetail;
+    this.writeOrder = writeOrder;
   }
 
-  static unexpected(origin: FailureOrigin, claude?: ClaudeDetail) {
+  static unexpected(origin: FailureOrigin, claude?: ClaudeDetail | WriteOrderDetail) {
     return new CliFailure("unexpected", undefined, origin, undefined, claude);
   }
 
   // 원본 예외의 메시지·스택·임의 속성을 중단 알림이나 호출자에게 복사하지 않는다.
   static copy(error: CliFailure, fallback?: FailureOrigin) {
-    return new CliFailure(error.code, error.signalKind, error.origin ?? fallback, error.stderrDetail, error.claudeDetail);
+    return new CliFailure(error.code, error.signalKind, error.origin ?? fallback, error.stderrDetail,
+      error.origin === "write_order" ? error.writeOrder : error.claudeDetail);
   }
 }
 
@@ -122,4 +132,9 @@ export class CleanupFailure extends CliFailure {
     this.issues = Object.freeze(safe.length ? [...new Set(safe)] : ["unknown"]);
     this.primary = primary && primary.code !== "cleanup" ? CliFailure.copy(primary) : undefined;
   }
+}
+
+// 하위 작업 폴더를 보존할 때는 그것을 포함하는 임시 루트도 재귀 삭제하지 않는다.
+export function closeUnconfirmed(error: unknown): boolean {
+  return error instanceof CleanupFailure && error.issues.includes("close_timeout");
 }

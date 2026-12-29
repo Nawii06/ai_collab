@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { accountQuery } from "../src/providers/account.ts";
 import { CleanupFailure, CliFailure } from "../src/providers/failure.ts";
 import { cliArgs, execute, type Command } from "../src/providers/process.ts";
+import { windowsUtc } from "../src/providers/windows-utc.ts";
 import {
   checkProfileLayout, isolatedEnv, loginEnv, windowsAccountDriver, windowsDriver, windowsSubscriptionDriver, type WindowsTrust,
 } from "../src/providers/windows.ts";
@@ -29,6 +30,7 @@ const account = (provider: Command["provider"]): Command => ({
 });
 
 function sandbox(t: TestContext) {
+  t.mock.method(windowsUtc, "now", () => Date.now());
   t.mock.property(process, "platform", "win32");
   const state = {
     parentFiles: [] as string[],
@@ -88,7 +90,8 @@ function sandbox(t: TestContext) {
     created = false;
   });
   const child = Object.assign(new EventEmitter(), {
-    pid: 4242, exitCode: null as number | null, signalCode: null, kill: t.mock.fn(),
+    pid: 4242, exitCode: null as number | null, signalCode: null,
+    kill: t.mock.fn(() => { setImmediate(() => child.emit("close", null)); }),
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
   });
   state.start = () => { child.emit("close", 0); };
@@ -317,7 +320,7 @@ test("T02-B | BUG-014 Claude 취소 후 종료된 트리의 격리 상태만 회
         assert.doesNotMatch(error.message + JSON.stringify([error, observations]), /합성비공개|ui_invalidate|ui\.render|uuid/);
         return true;
       });
-      assert.deepEqual(order, variant === "killFailed" ? ["stop"] : ["stop", "closed", "check"]);
+      assert.deepEqual(order, variant === "killFailed" ? ["stop", "closed"] : ["stop", "closed", "check"]);
       assert.deepEqual(observations, home ? [[home, cache]] : []);
       assert.deepEqual(state.calls.map(call => call.file), [trust.executables.claude, taskkill]);
       assert.deepEqual(state.removed, variant === "moved" ? [] : [cwd]);
@@ -349,7 +352,10 @@ test("T02-B | BUG-015 첫 갱신 후 최초 중단 신호와 Windows 트리·폴
       const { state, child } = sandbox(sub);
       if (tree === "kill_timeout") {
         sub.mock.timers.enable({ apis: ["setTimeout"] });
-        state.onKill = () => queueMicrotask(() => sub.mock.timers.tick(5500));
+        state.onKill = () => queueMicrotask(() => {
+          child.emit("close", null);
+          sub.mock.timers.tick(5500);
+        });
       }
       if (tree === "kill_start") state.onKill = () => { throw new Error("합성비공개 " + taskkill); };
       if (tree === "kill_exit") state.killCode = 1;
@@ -368,6 +374,7 @@ test("T02-B | BUG-015 첫 갱신 후 최초 중단 신호와 Windows 트리·폴
           uuid: "00000000-0000-4000-8000-000000000001", written_at: new Date().toISOString() }) + "\n");
         if (tree === "pid_missing") Reflect.deleteProperty(child, "pid");
         if (tree === "already_exited") child.exitCode = 1;
+        if (tree === "pid_missing" || tree === "already_exited") setImmediate(() => child.emit("close", 1));
         if (workspace === "workspace_check") state.replaced = cwd;
         child.stdout.write(JSON.stringify({ ...meta, subtype: "init",
           uuid: "00000000-0000-4000-8000-000000000002" }) + "\n");
@@ -392,6 +399,55 @@ test("T02-B | BUG-015 첫 갱신 후 최초 중단 신호와 Windows 트리·폴
       assert.deepEqual(state.removed, workspace ? [] : [cwd]);
     });
   }
+});
+
+test("T02-B | BUG-014 Windows 대역에서 UTC 초기화 실패는 실행 전에 차단하고 수신 중 장애는 트리를 중단한다", async t => {
+  const { child, state } = sandbox(t);
+  const driver = windowsDriver(trust);
+  let reads = 0;
+  const job = { provider: "claude", purpose: "model", executable: trust.executables.claude, input: "합성" } as const;
+  t.mock.method(windowsUtc, "now", () => { throw Error("합성비공개"); });
+  await assert.rejects(execute(driver, job, new AbortController().signal), { origin: "utc_clock" });
+  assert.equal(state.calls.length, 0);
+  t.mock.method(windowsUtc, "now", () => ++reads === 1 ? Date.now() : NaN);
+  state.start = () => {
+    child.stdout.write(JSON.stringify({ type: "system", subtype: "init", written_at: new Date().toISOString() }) + "\n");
+  };
+  await assert.rejects(execute(driver, job, new AbortController().signal), { origin: "utc_clock" });
+  assert.equal(reads, 2);
+  assert.deepEqual(state.calls.map(item => item.file), [job.executable, taskkill]);
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | BUG-015 트리 종료 도구 실패 후 닫힘을 확인하고 폴더를 회수한다", async t => {
+  const { state, child } = sandbox(t);
+  state.killCode = 1;
+  let beforeClose: string[] | undefined;
+  child.on("close", () => { beforeClose = [...state.removed]; });
+  state.start = () => { child.stderr.write("합성비공개"); };
+  await assert.rejects(execute(windowsDriver(trust), command, new AbortController().signal), error => {
+    assert.ok(error instanceof CleanupFailure);
+    assert.deepEqual(error.issues, ["kill_exit"]);
+    assert.equal(error.primary?.origin, "stderr");
+    return true;
+  });
+  assert.deepEqual(beforeClose, []);
+  assert.deepEqual(state.removed, [cwd]);
+});
+
+test("T02-B | BUG-015 닫힘을 확인하지 못하면 같은 마감 시각에 중단하고 작업 폴더 회수를 보류한다", async t => {
+  const { state, child } = sandbox(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  state.start = () => { child.stderr.write("합성비공개"); };
+  state.onKill = () => queueMicrotask(() => t.mock.timers.tick(5500));
+  await assert.rejects(execute(windowsDriver(trust), command, new AbortController().signal), error => {
+    assert.ok(error instanceof CleanupFailure);
+    assert.deepEqual(error.issues, ["kill_timeout", "close_timeout"]);
+    assert.equal(error.primary?.origin, "stderr");
+    return true;
+  });
+  assert.deepEqual(state.removed, []);
+  assert.equal(child.kill.mock.callCount(), 1);
 });
 
 test("T02-A | 통신 오류에서 진단 원문을 제외하고 정리를 확인한다", async t => {

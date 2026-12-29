@@ -252,7 +252,8 @@ function checkClaudeKeys(line: string): void {
 
 // T02-L은 고정된 비대화형 출력만 받는다. 위험 신호를 먼저 분류한 뒤
 // 알려지지 않은 사건도 보류한다. 내용 문자열이나 원문은 진단에 넣지 않는다.
-function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage, line: ClaudeDetail["line"]): ClaudeStage | undefined {
+function checkTrialEvent(provider: Provider, row: Row, stage: ClaudeStage,
+  line: ClaudeDetail["line"]): Exclude<ClaudeStage, "none"> | undefined {
   if (provider === "codex") {
     if (row.subtype != null) throw CliFailure.unexpected("event_subtype");
     if (row.type === "thread.started" || row.type === "turn.started" || row.type === "turn.completed") return;
@@ -308,16 +309,31 @@ export class CliStream {
   #turnStarted = false;
   #codexStage: StderrStage = "none";
   #claudeStage: ClaudeStage = "none";
-  #writeFloor = Date.now();
+  readonly #utc: () => number;
+  #writeStart: number;
+  #writeFloor = 0;
+  #lastCheck = 0;
   #refresh: RefreshSession | undefined;
   #checkedRefresh: "base" | "timed" | undefined;
   #checkedResult = false;
   #complete = false;
   #closed = false;
 
-  constructor(provider: Provider, strict = false) {
+  constructor(provider: Provider, strict = false, utc: () => number = Date.now) {
     this.#provider = provider;
     this.#strict = strict;
+    this.#utc = utc;
+    this.#writeStart = this.#writeFloor = provider === "claude" && strict ? this.#sampleUtc() : 0;
+  }
+
+  #sampleUtc(): number {
+    let now: number;
+    try { now = this.#utc(); } catch { throw CliFailure.unexpected("utc_clock"); }
+    if (!Number.isSafeInteger(now) || now < 0 || now > 253_402_300_799_999) throw CliFailure.unexpected("utc_clock");
+    // 하한까지 역전된 경우 기존 inverted_window 세부 분류를 유지한다.
+    if (now < this.#lastCheck && now >= this.#writeFloor) throw CliFailure.unexpected("utc_clock");
+    this.#lastCheck = now;
+    return now;
   }
 
   write(chunk: Uint8Array): void {
@@ -352,7 +368,9 @@ export class CliStream {
   discard(): void {
     this.#closed = true;
     this.#refresh = undefined;
+    this.#writeStart = 0;
     this.#writeFloor = 0;
+    this.#lastCheck = 0;
     this.#pending = this.#answer = "";
   }
 
@@ -403,12 +421,13 @@ export class CliStream {
     if (this.#strict) {
       // 화면을 그리거나 응답을 보내지 않는다. 한 번만 다음 사건의 초기화를 기다리고 단계는 그대로 둔다.
       if (this.#provider === "claude" && row.type === "system" && row.subtype === "ui_invalidate") {
-        const notice = readRefresh(row, line, this.#writeFloor);
+        const notice = readRefresh(row, line);
         if (notice) {
+          const floor = checkWriteTime(row, "refresh", this.#writeStart, this.#writeFloor, () => this.#sampleUtc());
           if (this.#refresh || this.#claudeStage !== "none") throw CliFailure.unexpected("refresh_order");
-          this.#refresh = notice.state;
-          this.#writeFloor = notice.floor;
-          this.#checkedRefresh = notice.timed ? "timed" : "base";
+          this.#refresh = notice;
+          this.#writeFloor = floor;
+          this.#checkedRefresh = Object.hasOwn(row, "written_at") ? "timed" : "base";
           return;
         }
         if (row.event === "ui.render" && !this.#refresh && this.#claudeStage === "none") {
@@ -423,7 +442,9 @@ export class CliStream {
         if (isRow(row.rate_limit_info)) checkControlFields(row.rate_limit_info);
         if (this.#claudeStage === "none" && checked !== "init") throw CliFailure.unexpected("missing_init");
         if (this.#refresh) checkRefreshSession(this.#refresh, row, checked === "init");
-        this.#writeFloor = checkWriteTime(row, this.#writeFloor);
+        // Claude에서 검증된 최종 결과만 새 중간 단계를 반환하지 않는다.
+        this.#writeFloor = checkWriteTime(row, checked ?? "result", this.#writeStart, this.#writeFloor,
+          () => this.#sampleUtc());
         if (row.type === "result") this.#checkedResult = true;
       }
       if (checked) this.#claudeStage = checked;

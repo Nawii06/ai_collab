@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { win32 as path } from "node:path";
 import type { Provider } from "../core/contracts.ts";
 import { accountQuery, codexFields } from "./account.ts";
-import { CleanupFailure, CliFailure, type CleanupIssue } from "./failure.ts";
+import { CleanupFailure, CliFailure, closeUnconfirmed, type CleanupIssue } from "./failure.ts";
 import { codexSubscriptionOptions } from "./isolation.ts";
 import { inspectCodexSubscription } from "./subscription.ts";
 import { cliArgs, type Command, type Output, type ProcessDriver } from "./process.ts";
@@ -198,8 +198,11 @@ type Launch = {
   shell: false;
 };
 
-async function stopTree(child: ChildProcessWithoutNullStreams, closed: Promise<number | null>, options: Launch) {
+// 실연동과 비로그인 빈 입력 시험에서 검증된 System32 경로와 직접 시작한 자식만 넘긴다.
+export async function stopTree(child: ChildProcessWithoutNullStreams, closed: Promise<number | null>, options: Launch) {
   let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 5500); });
+  const childClosed = closed.then(() => true, () => false);
   try {
     // 종료된 PID는 재사용될 수 있으므로 새 종료 명령을 보내지 않는다.
     if (!child.pid) throw new CleanupFailure(["pid_missing"]);
@@ -208,21 +211,22 @@ async function stopTree(child: ChildProcessWithoutNullStreams, closed: Promise<n
       ["/PID", String(child.pid), "/T", "/F"], { ...options, stdio: "ignore", timeout: 5000 });
     const checked = once(killer, "close").then(([code]) => {
       if (code !== 0) throw new CleanupFailure(["kill_exit"]);
+      return true;
     });
-    await Promise.race([
-      Promise.all([closed, checked]),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new CleanupFailure(["kill_timeout"])), 5500);
-      }),
-    ]);
+    if (!await Promise.race([checked, deadline])) throw new CleanupFailure(["kill_timeout"]);
+    if (!await Promise.race([childClosed, deadline])) throw new CleanupFailure(["close_timeout"]);
   } catch (error) {
+    const issues: CleanupIssue[] = error instanceof CleanupFailure ? [...error.issues] : ["kill_start"];
     try {
       if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
     } catch { /* 정리 실패로 보고한다. */ }
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();
-    throw error instanceof CleanupFailure ? error : new CleanupFailure(["kill_start"]);
+    // 종료 도구가 실패하거나 자식이 먼저 종료된 경우도 close 전에 폴더를 회수하지 않는다.
+    // 같은 마감 시각을 쓰며 close만으로 트리 종료 실패를 성공으로 바꾸지 않는다.
+    if (!await Promise.race([childClosed, deadline])) issues.push("close_timeout");
+    throw new CleanupFailure(issues);
   } finally {
     clearTimeout(timer);
   }
@@ -467,7 +471,7 @@ function driver(settings: WindowsTrust | undefined, accountOnly: boolean, limits
         if (preceding.code !== "cancelled") events?.interrupt(preceding);
         throw preceding;
       } finally {
-        if (owned) {
+        if (owned && !closeUnconfirmed(preceding)) {
           let stage: CleanupIssue = "workspace_check";
           try {
             await verifyPath(workRoot, false, owned.root);

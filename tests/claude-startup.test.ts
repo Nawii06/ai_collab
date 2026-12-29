@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checkWriteTime } from "../src/providers/claude-startup.ts";
+import type { WriteOrderDetail } from "../src/providers/claude-subtype.ts";
 import { CliFailure } from "../src/providers/failure.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
 import { execute, type ProcessDriver } from "../src/providers/process.ts";
@@ -98,6 +100,134 @@ test("T02-B | BUG-014 윤일·표기·중첩·혼합·중복 시각 위장을 �
   rejected([timed[0], { ...init, written_at: iso(), unknown: true }], { origin: "refresh_init" });
   rejected([timed[0], init, { ...result, written_at: iso(), uuid: notice.uuid }], { origin: "refresh_session" });
   rejected([timed[0], init, { ...result, written_at: iso(), session_id: id(8) }], { origin: "refresh_session" });
+});
+
+test("T02-B | BUG-014 첫 갱신과 바로 온 초기화의 두 경계를 구분하고 양 끝은 허용한다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  for (const [row, event, label] of [[notice, "refresh", "화면 갱신"], [init, "init", "초기화"]] as const) {
+    for (const offset of [-1, 0, 10, 11]) {
+      for (const terminal of ["\r\n", ""]) {
+        now = baseTime;
+        const stream = new CliStream("claude", true);
+        const bytes = Buffer.from(lines([{ ...row, written_at: iso(offset) }]) + terminal);
+        stream.write(bytes.subarray(0, 7));
+        now += 10;
+        if (offset === 0 || offset === 10) {
+          stream.write(bytes.subarray(7));
+          const tail = event === "refresh" ? [init, result] : [result];
+          stream.write(Buffer.from((terminal ? "" : "\n") + lines(tail)));
+          assert.equal(stream.finish(0), answer);
+          continue;
+        }
+        const reason = offset < 0 ? "before_stream" : "after_check";
+        assert.throws(() => {
+          stream.write(bytes.subarray(7));
+          if (!terminal) stream.finish(0);
+        }, error => {
+          assert.ok(error instanceof CliFailure);
+          assert.equal(error.origin, "write_order");
+          assert.deepEqual(error.writeOrder, { event, reason });
+          assert.ok(error.message.includes(label + " · " + (offset < 0 ? "스트림 생성 시각 이전" : "검사 시각 이후")));
+          assert.doesNotMatch(error.message + JSON.stringify(error), privateFields);
+          return true;
+        });
+        assert.deepEqual(stream.claudeTrace, { refresh: false, stage: "none", result: false });
+        assert.throws(() => stream.finish(0), { code: "malformed" });
+      }
+    }
+  }
+});
+
+test("T02-B | BUG-014 다섯 사건의 시각 판정을 기존 허용 구간과 대조한다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  for (const event of ["refresh", "init", "rate_limit", "assistant", "result"] as const) {
+    for (let floor = baseTime; floor <= baseTime + 8; floor++) {
+      for (now = baseTime - 2; now <= baseTime + 12; now++) {
+        assert.equal(checkWriteTime({}, event, baseTime, floor), floor);
+        for (let at = baseTime - 2; at <= baseTime + 12; at++) {
+          const check = () => checkWriteTime({ written_at: new Date(at).toISOString() }, event, baseTime, floor);
+          if (at < floor || at > now) assert.throws(check, { code: "unexpected", origin: "write_order" });
+          else assert.equal(check(), at);
+        }
+      }
+    }
+  }
+});
+
+test("T02-B | BUG-014 검사 시점이 다른 별개 스트림을 대조하고 중단된 스트림은 복구하지 않는다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  const immediate = new CliStream("claude", true);
+  const buffered = new CliStream("claude", true);
+  const chunk = Buffer.from(lines([{ ...notice, written_at: iso(1) }]) + "\n");
+  assert.throws(() => immediate.write(chunk), { origin: "write_order", writeOrder: { event: "refresh", reason: "after_check" } });
+  now += 10;
+  assert.throws(() => immediate.write(chunk), { code: "malformed" });
+  buffered.write(chunk);
+  assert.equal(buffered.claudeTrace.timedRefresh, true);
+  assert.throws(() => buffered.finish(0), { origin: "missing_init" });
+});
+
+test("T02-B | BUG-014 허용 구간 자체가 뒤집히면 방향을 추정하지 않는다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  for (const prior of [false, true]) {
+    now = baseTime;
+    const stream = new CliStream("claude", true);
+    if (prior) {
+      now += 10;
+      stream.write(Buffer.from(lines([{ ...notice, written_at: iso(10) }]) + "\n"));
+    }
+    now -= 2;
+    const tail = Buffer.from(lines([{ ...init, written_at: iso(now - baseTime + 1) }]) + "\n");
+    assert.throws(() => stream.write(tail), {
+      origin: "write_order", writeOrder: { event: "init", reason: "inverted_window" },
+    });
+    assert.equal(stream.claudeTrace.refresh, prior);
+    assert.equal(stream.claudeTrace.stage, "none");
+  }
+});
+
+test("T02-B | BUG-014 갱신 후 각 단계의 역순과 스트림 생성 이전을 구분한다", t => {
+  let now = baseTime;
+  t.mock.method(Date, "now", () => now);
+  for (const [i, event] of ["init", "rate_limit", "assistant", "result"].entries()) {
+    for (const [offset, reason] of [[-1, "before_stream"], [1, "regression"], [11, "after_check"]] as const) {
+      now = baseTime;
+      const stream = new CliStream("claude", true);
+      now += 10;
+      // 첫 갱신 뒤 시각이 없는 사건을 통과해도 하한을 되돌리지 않는다.
+      const prefix = [{ ...notice, written_at: iso(2) }, ...valid.slice(1, i + 1)];
+      stream.write(Buffer.from(lines(prefix) + "\n"));
+      const before = stream.claudeTrace;
+      const rejectedRow = { ...valid[i + 1], written_at: iso(offset) };
+      assert.throws(() => stream.write(Buffer.from(lines([rejectedRow, result]) + "\n")), {
+        origin: "write_order", writeOrder: { event, reason },
+      });
+      assert.deepEqual(stream.claudeTrace, before);
+      assert.throws(() => stream.finish(0), { code: "malformed" });
+    }
+  }
+});
+
+test("T02-B | BUG-014 시각 진단의 원시값·임의 속성·상속값·접근자를 배제하고 복사본을 동결한다", () => {
+  const data = { event: "init", reason: "after_check", written_at: iso(), extra: "합성비공개" } as const;
+  const error = CliFailure.unexpected("write_order", data);
+  const copy = CliFailure.copy(Object.assign(error, { message: "합성비공개", raw: iso() }));
+  assert.deepEqual(copy.writeOrder, { event: "init", reason: "after_check" });
+  assert.notEqual(copy.writeOrder, error.writeOrder);
+  assert.ok(Object.isFrozen(copy.writeOrder));
+  assert.doesNotMatch(copy.message + JSON.stringify(copy), privateFields);
+  assert.equal(new CliFailure("billing", undefined, "write_order", undefined, data).writeOrder, undefined);
+  assert.equal(CliFailure.unexpected("write_time", data).writeOrder, undefined);
+  for (const forged of [Object.create(data), { ...data, event: "constructor" }, { ...data, reason: "합성비공개" },
+    { ...data, event: ["init"] }, { ...data, get reason() { throw Error("접근자 호출 금지"); } }]) {
+    const failure = CliFailure.unexpected("write_order", forged as WriteOrderDetail);
+    assert.equal(failure.writeOrder, undefined);
+    assert.doesNotMatch(failure.message + JSON.stringify(failure), privateFields);
+  }
 });
 
 test("T02-B | BUG-014 요청 이전·미래·역순 시각은 거부하고 시각 생략으로 순서를 초기화하지 않는다", t => {
@@ -292,14 +422,22 @@ test("T02-B | BUG-014 시각이 있는 두 검토도 매번 초기화하며 시�
 
 test("T02-B | BUG-014 병렬 단계에서 갱신 위장·도구·한도·과금 신호가 오면 양쪽을 중단하고 교환·재시도를 막는다", async t => {
   t.mock.method(Date, "now", () => baseTime);
-  for (const [rows, code, origin] of [
+  for (const [rows, code, origin, writeOrder] of [
     [[{ ...notice, written_at: "합성비공개" }], "unexpected", "write_time"],
-    [[timed[0], init, { ...result, written_at: iso(-1) }], "unexpected", "write_order"],
+    [[{ ...notice, written_at: iso(-1) }], "unexpected", "write_order", { event: "refresh", reason: "before_stream" }],
+    [[{ ...notice, written_at: iso(1) }], "unexpected", "write_order", { event: "refresh", reason: "after_check" }],
+    [[{ ...init, written_at: iso(-1) }], "unexpected", "write_order", { event: "init", reason: "before_stream" }],
+    [[{ ...init, written_at: iso(1) }], "unexpected", "write_order", { event: "init", reason: "after_check" }],
+    [[timed[0], init, { ...result, written_at: iso(-1) }], "unexpected", "write_order",
+      { event: "result", reason: "before_stream" }],
     [[{ ...timed[0], unknown: "합성비공개" }], "unexpected", "event_subtype"],
     [[{ ...notice, written_at: null, agent_id: "합성비공개" }], "tool", "stdout"],
     [[timed[0], { ...init, written_at: iso(), tools: ["합성비공개"] }], "tool", "stdout"],
     [[timed[0], init, { ...rate, written_at: false, rate_limit_info: { status: "rejected" } }], "limit", "stdout"],
     [[timed[0], { ...init, written_at: {}, fast_mode_state: "on" }], "billing", "stdout"],
+    [[{ ...init, written_at: iso(-1), tools: ["합성비공개"] }], "tool", "stdout"],
+    [[{ ...init, written_at: iso(1), fast_mode_state: "on" }], "billing", "stdout"],
+    [[notice, { ...init, written_at: iso(1), session_id: id(7) }], "unexpected", "refresh_session"],
     [[{ ...notice, unhooked: [] }, init], "unexpected", "event_subtype"],
     [[notice, notice, init], "unexpected", "refresh_order"],
     [[notice, { ...init, unknown: "합성비공개" }], "unexpected", "refresh_init"],
@@ -318,6 +456,7 @@ test("T02-B | BUG-014 병렬 단계에서 갱신 위장·도구·한도·과금 
     assert.equal(report.status, code === "billing" || code === "limit" ? "blocked" : "failed");
     assert.equal(report.code, code);
     assert.equal(report.origin, origin);
+    assert.deepEqual(report.writeOrder, writeOrder);
     assert.equal(report.modelCalls, 2);
     assert.deepEqual(report.events, []);
     assert.equal(driver.modelCalls, 2);

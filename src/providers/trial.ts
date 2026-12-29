@@ -4,13 +4,14 @@ import { verifyBudget, won } from "../core/budget.ts";
 import type { Invocation, Mode, Provider, Runner } from "../core/contracts.ts";
 import { Blocked, inspectProfile, prepareRunner, type CliEvent, type Inspect } from "./cli.ts";
 import type { StderrDetail } from "./codex-stderr.ts";
-import type { ClaudeDetail } from "./claude-subtype.ts";
+import type { ClaudeDetail, WriteOrderDetail } from "./claude-subtype.ts";
 import { cleanupLabels, CliFailure, type CleanupIssue, type FailureCode, type FailureOrigin } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { Command, ProcessDriver } from "./process.ts";
 import type { BlockCode } from "./readiness.ts";
 import { windowsSubscriptionDriver, windowsDriver, type ModelMonitor, type WindowsTrust } from "./windows.ts";
 import { AccountCleanupFailure, bindAccounts } from "./account.ts";
+import { windowsUtc } from "./windows-utc.ts";
 import { checkedVersions, fixedModels } from "./isolation.ts";
 import { subscriptionInspector, type UsageCheck } from "./readiness.ts";
 
@@ -38,6 +39,7 @@ type FirstSignal = {
   signalKind?: NonNullable<CliFailure["signalKind"]>;
   stderrDetail?: StderrDetail;
   claudeDetail?: ClaudeDetail;
+  writeOrder?: WriteOrderDetail;
 };
 type Report = {
   mode: Mode;
@@ -46,7 +48,7 @@ type Report = {
 } & (
   | { status: "completed"; result: Totals; overlapMs?: number }
   | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string;
-      origin?: FailureOrigin; stderrDetail?: StderrDetail; claudeDetail?: ClaudeDetail;
+      origin?: FailureOrigin; stderrDetail?: StderrDetail; claudeDetail?: ClaudeDetail; writeOrder?: WriteOrderDetail;
       firstSignal?: FirstSignal; cleanup?: CleanupRecord[] }
 );
 
@@ -65,6 +67,7 @@ function cleanupReport(records: CleanupRecord[], first?: CliFailure | Blocked, s
       if (safe.signalKind) firstSignal.signalKind = safe.signalKind;
       if (safe.stderrDetail) firstSignal.stderrDetail = safe.stderrDetail;
       if (safe.claudeDetail) firstSignal.claudeDetail = safe.claudeDetail;
+      if (safe.writeOrder) firstSignal.writeOrder = safe.writeOrder;
     }
     summary = "[최초 중단] " + (provider ? providerLabels[provider] + " " : "") + safe.message;
   }
@@ -214,6 +217,7 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     const draft = await prepare("codex", "산출표 초안을 작성하세요.", true);
     const verify = await prepare("claude", "취소 인원을 제외해 독립 검산하세요.");
     if (accounts) await accounts.verify();
+    if (mode === "live") windowsUtc.now();
     const writer = draft();
     const reviewer = verify();
     const parallel = async (dispatch: Dispatch) => {
@@ -261,7 +265,8 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     return { mode, modelCalls: limit.total, events, status, code: cause.code, message: prefix + cause.message,
       ...(cause instanceof CliFailure && cause.origin ? { origin: cause.origin } : {}),
       ...(cause instanceof CliFailure && cause.stderrDetail ? { stderrDetail: cause.stderrDetail } : {}),
-      ...(cause instanceof CliFailure && cause.claudeDetail ? { claudeDetail: cause.claudeDetail } : {}) };
+      ...(cause instanceof CliFailure && cause.claudeDetail ? { claudeDetail: cause.claudeDetail } : {}),
+      ...(cause instanceof CliFailure && cause.writeOrder ? { writeOrder: cause.writeOrder } : {}) };
   } finally {
     accounts?.close();
   }
@@ -296,6 +301,8 @@ export async function runLiveTrial(args: readonly string[], setup?: VerifiedSetu
   let accounts: Accounts | undefined;
   try {
     const { trust } = setup;
+    // 의존성 또는 시계 장애는 상대 요청이나 계정 조회를 시작하기 전에 차단한다.
+    windowsUtc.now();
     const inspect: Inspect = subscriptionInspector(provider => {
       const profile = setup.inspect(provider);
       if (profile.executable !== trust.executables[provider]) throw new CliFailure("denied");

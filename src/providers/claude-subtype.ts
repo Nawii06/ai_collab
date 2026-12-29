@@ -2,6 +2,14 @@
 const events = {
   system: "시스템 상태", rate_limit: "사용 한도", assistant: "AI 답변", result: "최종 결과",
 } as const;
+const writeEvents = {
+  refresh: "화면 갱신", init: "초기화", rate_limit: events.rate_limit, assistant: events.assistant, result: events.result,
+} as const;
+const writeReasons = {
+  before_stream: "스트림 생성 시각 이전", after_check: "검사 시각 이후",
+  regression: "직전 통과 기록보다 앞섬", inverted_window: "검사 시각이 허용 하한보다 앞섬",
+} as const;
+export type WriteOrderDetail = Readonly<{ event: keyof typeof writeEvents; reason: keyof typeof writeReasons }>;
 const shapes = {
   missing: "하위 유형 누락", null: "하위 유형 null", blank: "빈 문자열", text: "기타 문자열",
   number: "숫자", boolean: "논리값", array: "배열", object: "객체",
@@ -202,8 +210,19 @@ function safeRefreshIssues(value: unknown, structure: UnknownSystem["structure"]
   return Object.freeze(refreshOrder.filter(flag => flags.has(flag)));
 }
 
+// 사건 원문·시각·차이를 복사하지 않는다. 고정된 두 분류만 다시 만든다.
+export function safeWriteOrder(detail: unknown): WriteOrderDetail | undefined {
+  const event = field(detail, "event"), reason = field(detail, "reason");
+  if (!key(writeEvents, event) || !key(writeReasons, reason)) return undefined;
+  return Object.freeze({ event, reason });
+}
+
+export function describeWriteOrder(detail: WriteOrderDetail) {
+  return writeEvents[detail.event] + " · " + writeReasons[detail.reason];
+}
+
 // 예외를 복제할 때도 검증된 필드만 새로 구성한다. 접근자와 상속값은 읽지 않는다.
-export function safeClaudeDetail(detail?: ClaudeDetail): ClaudeDetail | undefined {
+export function safeClaudeDetail(detail?: unknown): ClaudeDetail | undefined {
   const event = field(detail, "event"), subtype = field(detail, "subtype");
   const stage = field(detail, "stage"), line = field(detail, "line");
   if (!key(events, event) || !key(subtypes, subtype) || !key(stages, stage) || !key(lines, line)) return undefined;

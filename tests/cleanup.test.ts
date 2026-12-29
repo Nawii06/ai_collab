@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Provider } from "../src/core/contracts.ts";
-import { CleanupFailure, CliFailure, type CleanupIssue } from "../src/providers/failure.ts";
+import { checkAccount } from "../src/providers/account.ts";
+import { CleanupFailure, CliFailure, closeUnconfirmed, type CleanupIssue } from "../src/providers/failure.ts";
+import { checkedVersions } from "../src/providers/isolation.ts";
 import { MockProcess } from "../src/providers/mock-process.ts";
 import { execute, type Output } from "../src/providers/process.ts";
 import { runMockTrial } from "../src/providers/trial.ts";
 import { simulate } from "./fixtures/cli.ts";
 import { ready } from "./fixtures/readiness.ts";
 
-const privateData = /합성비공개|fixture_only|demo@|00000000-|written_at|session_id|ui_invalidate|공유 금지|taskkill|\\private|\u001b/;
+const privateData = /합성비공개|fixture_only|demo@|00000000-|written_at|session_id|ui_invalidate|공유 금지|taskkill|\\private|\u001b|2032-02/;
 const meta = { type: "system", session_id: "00000000-0000-4000-8000-000000000009" };
 const init = { ...meta, subtype: "init", uuid: "00000000-0000-4000-8000-000000000002" };
 const write = (output: Output, row: object) => output("stdout", Buffer.from(JSON.stringify(row) + "\n"));
@@ -27,6 +29,28 @@ function strictMock() {
     return { ...response, chunks: response.chunks.filter(chunk => chunk.channel === "stdout") };
   }, { strictModelOutput: true });
 }
+
+test("T02-B | BUG-015 계정 조회의 닫힘 미확인은 상위 폴더 보존 판단까지 유지한다", async () => {
+  for (const provider of ["codex", "claude"] as const) {
+    for (const pending of [true, false]) {
+      const failure = new CleanupFailure(pending ? ["kill_exit", "close_timeout"] : ["kill_exit"],
+        new CliFailure("timeout"));
+      const profile = { provider, executable: provider + ".exe", version: checkedVersions[provider] };
+      let calls = 0;
+      await assert.rejects(checkAccount({ mode: "mock", async run(command) {
+        calls++;
+        assert.equal(command.purpose, "auth");
+        throw failure;
+      } }, profile, new AbortController().signal), error => {
+        assert.ok(error instanceof CleanupFailure);
+        assert.equal(error.primary?.code, "timeout");
+        assert.equal(closeUnconfirmed(error), pending);
+        return true;
+      });
+      assert.equal(calls, 1);
+    }
+  }
+});
 
 // 스트림 감지, 반대편 취소, 두 정리 완료의 순서를 실제 병렬 실행기와 같은 경로에서 대조한다.
 for (const [row, code, origin] of examples) {
@@ -118,6 +142,44 @@ test("T02-B | BUG-015 수정·검토 단계에서도 최초 BUG-013·014 상세 
     assert.equal(report.events.length, at - 1);
     assert.ok(!("result" in report));
     assert.doesNotMatch(JSON.stringify(report), privateData);
+  }
+});
+
+test("T02-B | BUG-014·BUG-015 시각 거부 직후 두 요청을 취소하고 정리 실패와 최초 분류를 분리한다", async t => {
+  const base = Date.parse("2032-02-29T01:02:03.456Z");
+  t.mock.method(Date, "now", () => base);
+  for (const [event, row, offset, reason] of [
+    ["init", init, 1, "after_check"],
+    ["refresh", { ...init, subtype: "ui_invalidate", event: "ui.render" }, -1, "before_stream"],
+  ] as const) {
+    const driver = strictMock();
+    const run = driver.run.bind(driver);
+    const aborted: Provider[] = [];
+    driver.run = async (command, signal, output) => {
+      if (command.purpose === "auth") return run(command, signal, output);
+      signal.addEventListener("abort", () => aborted.push(command.provider));
+      if (command.provider === "codex") {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      } else {
+        write(output, { ...row, written_at: new Date(base + offset).toISOString() });
+        assert.deepEqual(aborted, ["claude", "codex"]);
+        stderr(output);
+        write(output, init);
+      }
+      throw new CleanupFailure(["workspace_remove"]);
+    };
+    const report = await runMockTrial(driver, ready);
+    assert.equal(report.status, "failed");
+    assert.equal(report.code, "cleanup");
+    assert.deepEqual(report.firstSignal, {
+      provider: "claude", code: "unexpected", origin: "write_order", writeOrder: { event, reason },
+    });
+    assert.equal(report.cleanup?.length, 2);
+    assert.match(report.message, event === "init" ? /초기화 · 검사 시각 이후/ : /화면 갱신 · 스트림 생성 시각 이전/);
+    assert.doesNotMatch(JSON.stringify(report), privateData);
+    assert.deepEqual(aborted, ["claude", "codex"]);
+    assert.equal(report.modelCalls, 2);
+    assert.deepEqual(report.events, []);
   }
 });
 
