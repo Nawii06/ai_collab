@@ -4,6 +4,68 @@
 
 ## 미출시 앱
 
+### 2027-01-01 · B구간 무전송 기준선 확정과 개발 절차 정비
+
+- 08-1 `ebce9d8` 위에 07-2 자격·승인·정산·복구 계약, 연구 빌드 분리와 대역 시험 39개 파일을 `090a4a6`으로 기록했다. 후속 문서 커밋에 기준서·프롬프트·기록 22개 파일을 묶어 A~E 진행 순서, 독립 검토 종료 기준과 C 재개 지점을 반영했다. 기존 단계와 시험 ID, 과거 검증 기록을 유지한다.
+- 되돌릴 때는 사용자 변경을 따로 보존하고 승인된 범위에서 문서 커밋부터 역순으로 되돌린다. 이전 기준점 비교만 필요하면 별도 사본에서 `ebce9d8`을 사용한다. 기존 설치 후보와 사용자 자료는 그대로 둔다.
+
+### 2026-12-31 · 07-2 두 P0 보완 및 B 독립 검토 종료
+
+- [trial.ts](src/qualification/trial.ts), [transfer.ts](src/qualification/transfer.ts)에서 BUG-112·118의 마지막 시각 조회 중 자격·공유 승인 교체를 검사한다. 이미 관측한 거절과 고정 유효기간은 보존한다.
+- [journal.ts](src/qualification/journal.ts)와 단독 실행 경계에서 BUG-103·117의 예약 중첩 상태를 최종 준비 검사와 대역 생성·송신 사이에 확인한다. 중첩 거절을 숨겨도 성공 확정을 허용하지 않는다.
+- [guard-edge07.test.ts](tests/guard-edge07.test.ts)를 추가하고 [restart07.mjs](tests/restart07.mjs)·[restart07-child.mjs](tests/restart07-child.mjs)에 종료 직전 계수와 복구 지점 6곳을 추가했다. [진행 대장](PROGRESS.md)에 수정 전후 결과와 [이슈](ISSUES.md)의 C구간 이관 내용을 연결했다. 전체 1,538건과 강제 종료 81곳 통과. 기준 커밋·푸시는 보류했다.
+- **복구**　작업 전 후보 60개를 기준으로 이번 세 소스의 확인·예약 변경과 두 복구 시험의 추가 지점만 함께 되돌리고 신규 시험은 별도 보존한다. 이 경우 두 P0를 다시 열고 B 기준선 확정을 보류한다. 이전 07-2 미커밋 구현과 사용자 변경·대장을 보존하고 연구 산출물은 해당 소스에서 다시 빌드한다. `ebce9d8`로 파일 전체를 초기화하지 않는다.
+
+### 2026-12-31 · v1.2 단계와 A~E 개발 절차 연결
+
+- [개발 계획](DEVELOPMENT_PLAN.md)에 구간별 선행·완료·보류·재개와 우선순위, 독립 인수 종료·재개 및 P0~P2 조치를 정리했다. [목표](PROJECT.md)에는 범용 업무별 입력·권한·검증·재인수 절차를 추가했다.
+- README, REQUIREMENTS, TEST_PLAN, CLAUDE, ACCOUNT_POLICY, ARCHITECTURE, SECURITY, UI_DESIGN에 기존 ID의 적용 범위, 일반 설치본·연구 후보 구분, 경로별 자격·어댑터·실증 조건을 연결했다. 상위 AGENTS 지침은 그대로 유지했다.
+- `prompts/00-resume.md`부터 `prompts/08-autonomy.md`까지 최초 착수와 하위 단계 재개를 구분했다. [대장](PROGRESS.md)과 [이슈](ISSUES.md)에 B구간 07-2 기준선 확정 직전의 상태와 미해결 조건을 추가했다. 이전 결과와 실패 기록은 유지했다.
+- **검증 범위**　`node checks/validate.mjs`로 기준서·프롬프트·링크·ID 구조를 확인했다. 앱 실행·빌드·설치·실계정·청구 확인·외부 전송·Git 커밋과 푸시는 수행하지 않았다.
+- **복구**　문서 변경분 중 이 절과 같은 날짜의 A~E 안내 및 인계 문구만 되돌린다. 기존 07-2 미커밋 코드·시험·대장과 BUG-117~122까지의 기록을 보존한다. 기준 커밋으로 파일 전체를 덮어쓰지 않는다.
+
+### 2026-12-31 · 07-2 최종 승인과 재시작 일치 검증 (BUG-117~122)
+
+- [실행 판정](src/qualification/trial.ts)과 [공유 승인](src/qualification/transfer.ts)에서 마지막 관측에 걸린 시간과 시계 예외를 확인한다. 공유 동결 COMMIT 반환만 유실된 경우 읽기 거래로 저장 여부를 검증한다.
+- [연구 원장](src/qualification/journal.ts)은 최종 행의 INSERT RETURNING 커서를 닫기 전에 승인 상태와 중첩 여부를 대조한다. 실행·복원 시 경로별 수신 수와 판정 조합을 검사한다. 연구 연결은 시험에서 주입하는 전용 생성자를 사용한다. 기존 앱 DB·설치 후보·의존성은 변경하지 않았다.
+- [메모리 대역](src/qualification/memory.ts), [응답 계약](src/qualification/protocol.ts), [공용 대역](src/providers/mock-protocol.ts)에 다른 대역의 동일 신호 진입 거절, 발행 원본 단발 소비, 본문·답변 변경 감지, CLI 위험 사건 형식 확인을 적용했다.
+- 신규 시험은 [최종 확인](tests/seal07.test.ts), [응답 귀속](tests/origin07.test.ts), [공유 동결](tests/ack07.test.ts)이다. [시험 전용 연결](tests/research-db.ts)을 추가하고 기존 07 시험 13개 파일의 DB 생성자 가져오기를 변경했다. [복구 부모](tests/restart07.mjs)와 [복구 자식](tests/restart07-child.mjs)은 복합 종료 9곳을 추가하고 종료 전후 직접 계측을 강화했다.
+- **복원 방법**　현재 미커밋 변경 전체를 먼저 보존한다. 직전 작업 사본에서 이번 소스 6개와 관련 시험 변경만 함께 복원하고 연구 빌드와 시험을 다시 수행한다. 전용 연결 생성자와 시험 가져오기는 같은 버전으로 유지한다. 이력이 불명확한 연구 DB의 승인 재사용을 금지한다. 기존 DB는 보존하고 새 시험 DB에서 시작한다. 전체 작업 트리를 초기화하지 않는다.
+
+### 2026-12-31 · 07-2 승인 발급·실행·계량과 SQLite 확정 보호 (BUG-109~116)
+
+- `src/qualification/`의 `memory.ts`, `billing.ts`, `protocol.ts`, `trial.ts` 및 `src/providers/mock-protocol.ts`에 생성권 단발 소비, 관측 전 실행 신호 선점, 공용 대역 계측, 발행 원본·전체 계량값 대조, 위험 사건 세부 분류와 시계 조회 전후 자격 확인을 적용했다.
+- `src/qualification/journal.ts`는 발급 의도, 실행권의 원장·세대·경로·시도·실행 결속, 모든 결과의 단계별 증거와 최종 확인 행을 검증한다. `transfer.ts`는 최종 시각 양쪽의 송신·수신·사용자 승인을 확인하며 철회 상세와 정리 판정을 별도 대조한다. 두 연구 원장 모두 동일 연결의 거래 제어를 제한하고 시작·정리·확정 오류를 처리한다. 전용 SQLite 연결은 `DatabaseSync.setAuthorizer`가 필요하며 기능을 사용할 수 없으면 잠금 안의 시험을 허용하지 않는다. 일반 앱 DB 형식과 설치 후보는 유지했다.
+- `package.json`, `scripts/research-build.mjs`, [격리 진단 진입점](scripts/research-diagnostic.mjs), `src/qualification/diagnose.ts`를 정리했다. `npm run check:qualification`과 `npm run check:research`는 고정 모듈과 허용한 파일만 읽고 직접 실행·추가 인수·통신 수단을 차단한다. 새 패키지 설치는 없다.
+- `tests/`의 `issuer07`, `ownership07`, `last-observation07`, `share-ownership07` 시험 파일을 추가했다. `atomic07`, `boundaries07`, `journal07`, `ledger-hardening07`, `research07`, `trial07`의 기존 합성 자료와 관측 수 검사를 새 계약에 맞췄다. `restart07.mjs`와 `restart07-child.mjs`에서 11개 중단 지점과 공용 대역 양성 대조를 추가했다. [진행 대장](PROGRESS.md)과 [이슈](ISSUES.md)에 1,340건과 강제 종료 66곳의 결과를 구분했다.
+- **복원 방법**　기존 작업 트리와 연구 DB를 보존한다. 직전 07-2 파일 이력이 확보된 경우 이번 변경과 해당 시험만 함께 복원하고 일반·연구 빌드를 각각 다시 만든다. 새 증거를 갖추지 못한 이전 연구용 실행·공유 DB의 복구는 거부한다. 원본을 변경하거나 옛 승인을 가져오지 않고 별도 새 시험 DB를 사용한다. `ebce9d8`으로 작업 트리를 통째로 초기화하면 앞선 미커밋 변경도 잃게 된다.
+
+### 2026-12-31 · 07-2 실행 인스턴스·정산·확정 권한 및 복구 보호 (BUG-101~108)
+
+- `src/qualification/memory.ts`, `billing.ts`, `protocol.ts`, `trial.ts`에서 네 합성 경로의 생성·송신·종료 함수와 계량 관측자를 같은 실행에 묶고 최종 진입 전 재확인한다. 실제 합성 송신과 종료를 거친 요청의 영수증을 즉시·최종 관측과 대조한다. 실행·정리·저장 오류 및 App Server·Agent SDK의 위험 사건을 구분한다.
+- `src/qualification/journal.ts`에서 성공 확정을 일회용 권한과 해당 실행의 필수 검사로 한정한다. 발급 격리 표식, 복구 세대·소유권, 성공·실패 결과와 비식별 6종 판정의 원자적 저장 및 복구 검사를 추가했다. 발급 후 미확정 동결도 표시한다. `transfer.ts`에서 공유 기록 확정 직전 만료·시각 역전·철회를 재검사하고 최초 원인과 저장·정리 결과를 분리한다.
+- `scripts/research-build.mjs`와 `tests/restart07.mjs`, `tests/restart07-child.mjs`에서 연구 빌드 입력·출력을 대조하고 제한된 자식에서 검증한 코드만 실행한다. 부모는 연구 코드를 로드하지 않는다. 재시작 후 신규 승인 직전까지 대역을 직접 계측한다.
+- `tests/`에 `binding07.test.ts`, `atomic07.test.ts`, `final-share07.test.ts`를 추가했다. `boundaries07`, `journal07`, `ledger-hardening07`, `policy07`, `research07`, `restart07`, `trial07`, `withdraw07`의 기존 시험을 보완했다. [진행 대장](PROGRESS.md)과 [이슈](ISSUES.md)에 수정 전 재현 및 1,197건·강제 종료 55곳의 결과를 기록했다. 일반 앱 저장 형식과 실연동 잠금은 유지했다.
+- **복원 방법**　연구 시험을 종료하고 현재 변경과 기존 연구 DB를 별도 보존한다. 직전 07-2 파일 이력이 확보된 경우에만 이번 변경 부분과 대응 시험을 함께 되돌리고 일치하는 연구 빌드를 다시 만든다. `ebce9d8`으로 작업 트리 전체를 초기화하면 기존 07-2 수정도 잃게 된다. 구형 연구 원장은 증거가 부족하면 복구를 거부한다. 기존 원장과 승인을 재사용하거나 덮어쓰지 않고 독립된 새 시험 DB에서 다시 검증한다.
+
+### 2026-12-31 · 07-2 독립 인수 검토 BUG-093~100
+
+- `src/qualification/billing.ts`·`trial.ts`·`memory.ts`에 조회 단계별 독립 대조표·관측 번호·실행 후 시각 검증을 연결했다. 확정 보류 중 관측된 차감 위반도 별도로 남긴다.
+- `src/providers/mock-policy.ts`의 결속 타입과 `src/qualification/policy.ts`·`protocol.ts`에서 네 합성 규격 및 실행별 사건 검사를 분리했다. SIWC는 실행에서 제외한다.
+- `src/qualification/journal.ts`에 승인 선발급·변경 금지 이력·경로별 최고 번호·동결 검사·생성 및 제출 잠금과 PASS 직전 재판정을 적용했다. `transfer.ts`에 별도 합성 DB의 공유 철회·시각 역전·재시작 동결을 추가했다. 일반 앱 DB와 설치 후보는 그대로다.
+- `tests/trial07.test.ts`·`research07.test.ts`의 대역을 새 계약에 맞추고 `boundaries07.test.ts`·`ledger-hardening07.test.ts`·`withdraw07.test.ts`·`restart07.test.ts`를 추가했다. `tests/restart07.mjs`에서 `restart07-child.mjs`를 분리하고 실제 COMMIT 경계와 쓰기 불가·공유 철회 복구를 추가했다. [검증 수치](PROGRESS.md)와 [이슈별 결과](ISSUES.md)를 기록했다.
+- **되돌리기**　직전 07-2 작업 사본을 별도 보존한 뒤 위 파일의 이번 변경만 함께 되돌린다. `ebce9d8`의 일반 앱 소스는 유지한다. 연구 산출물은 해당 소스로 다시 빌드한다. 발급 근거가 없는 구형 연구 원장이나 다른 시험 사본에서 승인을 승계하지 않는다. 기존 DB를 보존하고 독립된 빈 합성 DB에서 새 시험을 시작한다.
+
+### 2026-12-31 · 07-2 경로별 증거와 무전송 연구 빌드
+
+- `src/qualification/routes.ts`·`research.ts`·`transfer.ts` 추가. Codex CLI, 기존 App Server, SIWC, Claude Code CLI, Agent SDK의 문서 근거와 자격을 분리했다. SIWC에 대역 실행 경로를 주지 않는다. 각 방향의 송신·수신·사용자 승인과 유효기간은 독립 판정한다.
+- `src/providers/mock-policy.ts`의 결속 타입과 `src/qualification/policy.ts`·`memory.ts`·`trial.ts`·`diagnose.ts`를 보완했다. 제공자·경로·검토 버전과 시도에 합성 근거를 고정하고 실행 전후의 소진·기존 크레딧·자동 구매·대체 인증 위험을 검사한다. 실제 자격은 BLOCKED로 유지한다.
+- `src/qualification/journal.ts`와 `tests/restart07.mjs` 추가. 합성 연구 원장에서 사전 확인·예약·종료를 구분하고 저장 실패·종료 미확정 뒤 모든 경로를 동결한다. 앱 SQLite 스키마와 기존 복구 기록을 변경하지 않았다.
+- `package.json`·`.gitignore`와 신규 `scripts/research-build.mjs`에 별도 연구 빌드와 검사 명령을 추가했다. `research-dist/`는 로컬 생성물로 제외한다. 의존성 추가, 설치 후보 재생성 및 실연동 경로 개방은 없다.
+- `tests/research07.test.ts`·`tests/transfer07.test.ts`·`tests/journal07.test.ts`에 48건을 추가했다. [진행 대장](PROGRESS.md)에 검증 범위와 잔여 조건, [이슈](ISSUES.md)에 BUG-089~092 및 공급사별 확인 대상을 기록했다.
+- 재현은 `npm run check:research`와 `npm run test:research-recovery`로 한다. 일반 빌드는 `npm run build`와 `npm run check:live`로 별도 검사한다. Node 의존성은 기존 로컬 설치를 쓰고 외부 통신은 차단한다.
+- 복원 시 사용자 변경과 새 시험 기록을 우선 보존한다. 기준선 `ebce9d8`과 비교해 이번 수정 부분만 되돌리고 신규 연구 파일은 분리 보관한다. 일반 빌드를 다시 검증한다. 기존 DB·설치 후보·VM·인증 자료나 미추적 원본은 복원 대상에서 제외한다.
+
 ### 2026-12-31 · 08-1 무전송 개발 기준선 정리
 
 - `PROGRESS.md`와 `ISSUES.md`의 설치 검증표 링크 6곳을 06단계 인수 기준에 연결하고 `README.md`의 예제 기록 링크를 참조 검사 소스로 바꿨다. 로컬 파일의 이름과 기존 결과는 남겼다.
