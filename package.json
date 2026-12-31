@@ -10,6 +10,9 @@
     "typecheck": "tsc --noEmit",
     "test": "cd tests && node --permission --allow-fs-read=. --allow-fs-read=../src --allow-fs-read=../node_modules/typescript --test --test-isolation=none \"*.test.ts\"",
     "build": "node scripts/local-build.mjs && tsc -p tsconfig.build.json && npm run build:renderer && node scripts/local-build.mjs --verify",
+    "build:research": "node scripts/research-build.mjs",
+    "check:research": "npm run build:research && node --permission --allow-fs-read=scripts/research-diagnostic.mjs --allow-fs-read=research-dist scripts/research-diagnostic.mjs build",
+    "test:research-recovery": "npm run build:research && node tests/restart07.mjs",
     "build:renderer": "esbuild src/renderer/app.tsx src/renderer/style.css --bundle --minify --charset=utf8 --outdir=dist/renderer --target=chrome130 && node -e \"require('node:fs').copyFileSync('src/renderer/index.html','dist/renderer/index.html')\"",
     "dev": "npm run build && node scripts/desktop.mjs",
     "test:ui": "npm run build && node scripts/desktop.mjs test",
@@ -31,7 +34,7 @@
     "demo": "npm run build && node --permission --allow-fs-read=dist dist/demo.js",
     "demo:handoff": "npm run build && node --permission --allow-fs-read=dist dist/handoff-demo.js",
     "check:live": "node --permission --allow-fs-read=src/check-live.ts --allow-fs-read=src/providers/local-policy.ts src/check-live.ts",
-    "check:qualification": "node --permission --allow-fs-read=src/qualification --allow-fs-read=src/core/budget.ts --allow-fs-read=src/providers/local-policy.ts --allow-fs-read=src/providers/mock-policy.ts --allow-fs-read=src/providers/mock-protocol.ts --allow-fs-read=src/providers/mock-records.ts src/qualification/diagnose.ts"
+    "check:qualification": "node --permission --allow-fs-read=scripts/research-diagnostic.mjs --allow-fs-read=src/qualification --allow-fs-read=src/core/budget.ts --allow-fs-read=src/core/contracts.ts --allow-fs-read=src/providers/local-policy.ts --allow-fs-read=src/providers/mock-policy.ts --allow-fs-read=src/providers/mock-protocol.ts --allow-fs-read=src/providers/mock-records.ts scripts/research-diagnostic.mjs source"
   },
   "devDependencies": {
     "@types/node": "24.19.1",

@@ -1,17 +1,45 @@
 import type { Provider } from "../core/contracts.ts";
 import { record, type Row } from "./mock-records.ts";
 
-// 시도별 메모리 대역. 이미 발행되었거나 정리된 시도에서 사건을 두 번 생성할 수 없다.
-export function openMemory<T>(signal: AbortSignal, respond: (input: T) => unknown[]) {
+// 공용 대역으로 직접 진입한 경우도 포함한다. 사본만 제공하며 취소·중복 요청은 송신 수에서 제외한다.
+const counts = { opened: 0, sent: 0, closed: 0 };
+export function memoryCounts() { return { ...counts }; }
+
+// 단독 연구 시도의 신호는 생성 관측자 호출 전에 선점한다. 관측자가 내부 예외를 삼켜도
+// 원시도에서 거절하며 정리 후에도 같은 신호로 실행기를 다시 만들 수 없다.
+type Exclusive = { prepare(): void; revoke(): void };
+const owners = new WeakMap<AbortSignal, () => void>();
+// 호출한 포트가 자기 자격을 검사하기 전에 기존 소유자에게도 중복 시도를 알린다.
+export function assertUnusedSignal(signal: AbortSignal) {
+  const owner = owners.get(signal);
+  if (owner) {
+    owner();
+    throw new Error("단독 실행 신호 중복 사용");
+  }
+}
+export function openMemory<T>(signal: AbortSignal, respond: (input: T) => unknown[], exclusive?: Exclusive) {
+  assertUnusedSignal(signal);
+  if (exclusive) {
+    let revoked = false;
+    owners.set(signal, () => {
+      revoked = true;
+      exclusive.revoke();
+    });
+    exclusive.prepare();
+    if (revoked || signal.aborted) throw new Error("생성 중 폐기한 단독 승인");
+  }
+  counts.opened++;
   let used = false;
   let closed = false;
   return {
     send(input: T) {
       if (signal.aborted || closed || used) return [];
       used = true;
+      counts.sent++;
       return respond(input);
     },
     close() {
+      if (!closed) counts.closed++;
       closed = true;
       return { exitCode: 0, cleaned: true };
     },
@@ -90,7 +118,7 @@ function protocol<A extends Row>(provider: Provider, attempt: number, fields: re
       if (row.type === "turn.failed" && shape()) return reject("provider_failed");
       // App Server는 미채택 경로다. 중단 원인만 분류하고 요청 ID·승인·내부 재시도를 계승하지 않는다.
       if (row.type === "turn/completed") return reject(row.status === "failed" ? "provider_failed" : "server_excluded");
-      if (row.type === "error" && row.willRetry === true) return reject("retry");
+      if (row.type === "error" && shape("willRetry") && row.willRetry === true) return reject("retry");
       if (row.type === "serverRequest") return reject("server_request");
       if (row.type === "serverRequest/resolved") return reject("server_resolved");
       if (row.type === "network/request") return reject("network_request");
@@ -99,7 +127,8 @@ function protocol<A extends Row>(provider: Provider, attempt: number, fields: re
       if (row.type === "auth_error" && shape()) return reject("auth_error");
       if (row.type === "system/api_retry" && shape()) return reject("retry");
       if (row.type === "model_changed" && shape()) return reject("model_changed");
-      if (row.type === "allowed_warning" && (shape() || shape("overageEnabled"))) return reject("quota_warning");
+      if (row.type === "allowed_warning" &&
+          (shape() || (shape("overageEnabled") && typeof row.overageEnabled === "boolean"))) return reject("quota_warning");
       if (row.type === "system.init" && (row.mcp === true || row.artifacts === true)) return reject("tool");
     }
     if (seq === 1) {

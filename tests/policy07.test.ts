@@ -11,8 +11,8 @@ import { checkLive } from "../src/check-live.ts";
 function refuse(provider: Provider, observation: unknown, ...expected: string[]) {
   let opened = 0;
   const report = prepareSimulation(provider, 1)({
-    ...memoryPort(provider), observe: () => observation,
-    open() { opened++; throw new Error("대역 생성 금지"); },
+    ...memoryPort(provider, 1, undefined, { onOpen() { opened++; throw new Error("대역 생성 금지"); } }),
+    observe: () => observation,
   });
   assert.equal(report.status, "BLOCKED");
   assert.equal(report.firstStop, "prepare");

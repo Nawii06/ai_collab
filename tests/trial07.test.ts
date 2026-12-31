@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sampleA } from "../src/core/budget.ts";
 import type { Provider } from "../src/core/contracts.ts";
 import { paid } from "../src/qualification/billing.ts";
 import { memoryPort, syntheticObservation } from "../src/qualification/memory.ts";
@@ -13,13 +12,9 @@ const execute = (port: MemoryPort) => prepareSimulation(port.target.provider, 1)
 
 for (const provider of providers) {
   test(`T07-A · D06·D10 | ${provider} 합성 A 세 필드만 한 번 받고 독립 검산·정산한다`, () => {
-    const port = memoryPort(provider);
     const run = prepareSimulation(provider, 1);
     const inputs: unknown[] = [];
-    const r = run({ ...port, open(signal) {
-      const runner = port.open(signal);
-      return { ...runner, send(input) { inputs.push(input); return runner.send(input); } };
-    } });
+    const r = run(memoryPort(provider, 1, undefined, { onSend(input) { inputs.push(input); } }));
     assert.deepEqual(inputs, [{ applicants: 10, cancelled: 1, unitPrice: 2_000_000 }]);
     assert.deepEqual([r.status, r.response, r.terminal, r.exit, r.cleanup, r.verification, r.billing], Array(7).fill("PASS"));
     assert.deepEqual([r.created, r.sent, r.received, r.firstStop, r.usage?.included], [1, 1, 3, null, 1]);
@@ -44,21 +39,18 @@ for (const provider of providers) {
 
   test(`T07-A · OA-03·06·19 · AC-02·18 | ${provider} 예약·전송·수신·정리·정산 중 신원이나 한도가 바뀌면 즉시 중단`, () => {
     for (const phase of ["reserve", "submit", "receive", "finish", "close", "immediate", "settled"]) {
-      const port = memoryPort(provider);
       const run = prepareSimulation(provider, 1);
       const signs: AbortSignal[] = [];
       let delivered = 0;
+      const port = memoryPort(provider, 1, undefined, {
+        onOpen(signal) { signs.push(signal); },
+        *events(replies) { for (const event of replies) { delivered++; yield event; } },
+      });
       const r = run({ ...port, observe(stage) {
         const sample = syntheticObservation(port.target);
         if (stage === phase) sample.evidence.facts = { ...sample.evidence.facts, identity: "changed",
           session: "expired", quota: "exhausted", fallback: "possible" };
         return sample;
-      }, open(signal) {
-        signs.push(signal);
-        const inner = port.open(signal);
-        return { ...inner, *send(input) {
-          for (const event of inner.send(input)) { delivered++; yield event; }
-        } };
       } });
       assert.equal(r.firstStop, phase);
       assert.equal(r.status, "BLOCKED");
@@ -74,21 +66,17 @@ for (const provider of providers) {
   });
 
   test(`T07-A · D09·D13 | ${provider} 최초 오류·정리 실패 분리, 늦은 성공 격리, 자동 재전송 0건`, () => {
-    const port = memoryPort(provider);
     let delivered = 0, stopped = false;
-    const result = execute({ ...port, open(signal) {
-      return {
-        *send(input) {
-          const [first, body, end] = port.open(signal).send(input);
-          yield first;
-          yield { provider, attempt: 1, seq: 2, type: "tool" };
-          delivered++;
-          yield body;
-          yield end;
-        },
-        close() { stopped = signal.aborted; throw new Error("FAKE_SECRET"); },
-      };
-    } });
+    const result = execute(memoryPort(provider, 1, undefined, {
+      *events([first, body, end], wrap) {
+        yield first;
+        yield wrap({ provider, attempt: 1, seq: 2, type: "tool" });
+        delivered++;
+        yield body;
+        yield end;
+      },
+      close(signal) { stopped = signal.aborted; throw new Error("FAKE_SECRET"); },
+    }));
     assert.deepEqual([stopped, delivered, result.sent, result.firstStop, result.exit, result.cleanup],
       [true, 0, 1, "tool", "BLOCKED", "BLOCKED"]);
     assert.equal(result.billing, "PASS");
@@ -102,9 +90,10 @@ for (const provider of providers) {
       [0, null, 9, 18_000_000, 1, "cleanup"], [0, false, 9, 18_000_000, 1, "cleanup"],
       [0, true, 10, 20_000_000, 1, "verification"], [0, true, 9, 18_000_000, 0, "verification"],
     ] as const) {
-      const r = execute({ ...memoryPort(provider), open: () => ({
-        send: () => sampleEvents(provider, 1, { people, amount, cancelled }), close: () => ({ exitCode, cleaned }),
-      }) });
+      const r = execute(memoryPort(provider, 1, undefined, {
+        events: (_, wrap) => sampleEvents(provider, 1, { people, amount, cancelled }).map(wrap),
+        close: () => ({ exitCode, cleaned }),
+      }));
       assert.deepEqual([r.response, r.terminal, r.firstStop, r.billing, r.result], ["PASS", "PASS", first, "PASS", null]);
       assert.equal(r.verification, first === "verification" ? "FAIL" : "PASS");
       assert.equal(r.status, exitCode === null || cleaned === null ? "BLOCKED" : "FAIL");
@@ -134,12 +123,10 @@ test("T07-A · D09·D10 | 시계 역전·실행 중 승인 교체·반영 대기
 
 test("T07-A · D13 | 응답 누락·미지 종료·다른 시도와 빈 스트림은 검산과 채택을 막는다", () => {
   for (const provider of providers) {
-    const port = memoryPort(provider);
-    const events = [...port.open(new AbortController().signal).send(sampleA)];
+    const events = sampleEvents(provider, 1, { people: 9, amount: 18_000_000, cancelled: 1 });
     for (const invalid of [[], events.slice(0, 2), [events[0], events[2]], [...events, events[2]],
       sampleEvents(provider, 2, { people: 9, amount: 18_000_000, cancelled: 1 })]) {
-      const fresh = memoryPort(provider);
-      const r = execute({ ...fresh, open: signal => ({ ...fresh.open(signal), send: () => invalid }) });
+      const r = execute(memoryPort(provider, 1, undefined, { events: (_, wrap) => invalid.map(wrap) }));
       assert.notEqual(r.status, "PASS");
       assert.deepEqual([r.result, r.verification, r.sent], [null, "NOT_RUN", 1]);
     }
@@ -147,10 +134,7 @@ test("T07-A · D13 | 응답 누락·미지 종료·다른 시도와 빈 스트�
 });
 
 function measured(provider: Provider, change: (stage: string, row: Record<string, unknown>) => unknown) {
-  const port = memoryPort(provider);
-  return execute({ ...port, meter(stage) {
-    return change(stage, port.meter(stage) as Record<string, unknown>);
-  } });
+  return execute(memoryPort(provider, 1, undefined, { measure: change }));
 }
 
 test("T07-A · D03 | 반영 대기·귀속 불명·누락·다른 작업의 청구 기록·시각 역전은 0원으로 추정하지 않는다", () => {
@@ -168,10 +152,9 @@ test("T07-A · D03 | 반영 대기·귀속 불명·누락·다른 작업의 청�
 test("T07-A · D13·D14 | 미등록 종료·청구 속성과 접근자를 성공으로 채택하거나 기록하지 않는다", () => {
   let reads = 0;
   for (const provider of providers) {
-    const port = memoryPort(provider);
-    const r = execute({ ...port, open: signal => ({
-      ...port.open(signal), close: () => ({ exitCode: 0, cleaned: true, fallback: "FAKE_SECRET" }),
-    }) });
+    const r = execute(memoryPort(provider, 1, undefined, {
+      close: () => ({ exitCode: 0, cleaned: true, fallback: "FAKE_SECRET" }),
+    }));
     assert.deepEqual([r.status, r.result, r.firstStop], ["BLOCKED", null, "unexpected_close"]);
     const invalid = measured(provider, (stage, row) => stage === "immediate" ? {
       ...row, debit: { valueOf() { reads++; return 0; } },
@@ -190,24 +173,23 @@ test("T07-A · OA-06·AC-13 | 사건 상한과 모델 대체·내부 재시도 �
   for (const provider of providers) {
     for (const fault of (provider === "codex" ? [{ type: "error", willRetry: true }] :
       [{ type: "system/api_retry" }, { type: "model_changed" }])) {
-      const port = memoryPort(provider);
-      const r = execute({ ...port, open: signal => ({
-        ...port.open(signal), send(input) {
-          const [start, ...success] = port.open(signal).send(input);
-          return [start, { provider, seq: 2, attempt: 1, ...fault }, ...success];
+      const r = execute(memoryPort(provider, 1, undefined, {
+        events([start, ...success], wrap) {
+          return [start, wrap({ provider, seq: 2, attempt: 1, ...fault }), ...success];
         },
-      }) });
+      }));
       assert.deepEqual([r.created, r.sent, r.received, r.result], [1, 1, 2, null]);
       assert.equal(r.firstStop, fault.type === "model_changed" ? "model_changed" : "retry");
     }
   }
-  const port = memoryPort("claude");
-  const tooMany = execute({ ...port, open: signal => ({
-    ...port.open(signal), *send() {
-      yield { provider: "claude", attempt: 1, type: "system.init", seq: 1 };
-      for (let seq = 2; seq <= 80; seq++) yield { provider: "claude", attempt: 1, type: "delta", message: 1, block: 0, seq };
+  const tooMany = execute(memoryPort("claude", 1, undefined, {
+    *events(_, wrap) {
+      yield wrap({ provider: "claude", attempt: 1, type: "system.init", seq: 1 });
+      for (let seq = 2; seq <= 80; seq++) {
+        yield wrap({ provider: "claude", attempt: 1, type: "delta", message: 1, block: 0, seq });
+      }
     },
-  }) });
+  }));
   assert.deepEqual([tooMany.received, tooMany.firstStop, tooMany.result], [65, "overflow", null]);
 });
 
@@ -220,6 +202,7 @@ test("T07-A · D03 | 금지한 각 차감·구매·후불은 결과가 정상이
   for (const throws of [true, false]) {
     const shared = {};
     const r = measured("codex", (stage, row) => {
+      if (stage === "before") return row;
       if (throws && stage === "final") throw new Error("FAKE_SECRET");
       return Object.assign(shared, row, stage === "immediate" ? { debit: 1, purchase: 1 } : {});
     });

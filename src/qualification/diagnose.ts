@@ -1,6 +1,8 @@
 import { memoryPort, syntheticObservation } from "./memory.ts";
 import { actualQualification } from "./policy.ts";
 import { prepareSimulation } from "./trial.ts";
+import { actualRoute, routeIds } from "./routes.ts";
+import { prepareTransfer, syntheticTransfer } from "./transfer.ts";
 
 export function diagnose(args: readonly string[]) {
   if (args.length) return { exitCode: 1, text: "무전송 진단은 인수·파일·실행 요청을 받지 않습니다." };
@@ -24,13 +26,39 @@ export function diagnose(args: readonly string[]) {
     ok &&= trial.status === "PASS" && refusal.status === "BLOCKED" && refusal.created === 0 &&
       refusal.sent === 0 && refusal.reasons.length === 3;
   }
+  for (const channel of routeIds) {
+    const route = actualRoute(channel);
+    lines.push(`${route.name} · ${route.reviewed} 검토 · ${route.scope} · 실제 ${route.status} · ${route.singleTrial}`,
+      `  ${route.gap} · 허가 기한 미확인 · 자동 반입·반출 미확인`);
+    if (channel === "siwc") continue;
+    const simulated = prepareSimulation(route.provider, 1, channel)(memoryPort(route.provider, 1, channel));
+    const port = memoryPort(route.provider, 2, channel);
+    const blocked = prepareSimulation(route.provider, 2, channel)({ ...port, observe(stage) {
+      const obs = syntheticObservation(port.target);
+      if (stage === "enter") {
+        obs.research.enforcement!.checks.concurrentStop = false;
+        obs.research.authentication!.checks.noStoredProfile = false;
+        obs.evidence.facts = { ...obs.evidence.facts, quota: "exhausted", session: "expired" };
+      }
+      return obs;
+    } });
+    lines.push(`  ${channel} 대역 ${simulated.status} · 동시 소진·만료 ${blocked.status} · 생성 ${blocked.created}건`);
+    ok &&= simulated.status === "PASS" && blocked.firstStop === "enter" && blocked.created === 0 &&
+      blocked.sent === 0 && blocked.reasons.length === 4;
+  }
+  const pair = ["codex-cli", "claude-cli", 1] as const;
+  const proofs = syntheticTransfer(...pair);
+  const inspect = prepareTransfer(...pair);
+  const approved = inspect(proofs, 10);
+  const withdrawn = inspect({ ...proofs, toCodex: { ...proofs.toCodex, receiver: null } }, 11);
+  lines.push(`양방향 전달 허용 근거 대역 ${approved.status} · 수신 허가 누락 ${withdrawn.status} · 실제 ${approved.actual} · 전송 ${approved.sent}건`);
+  ok &&= approved.status === "PASS" && withdrawn.status === "BLOCKED";
   lines.push("대역 이력은 이 앱의 메모리에서만 처리합니다. 공식 도구·서비스의 저장·삭제 여부는 미확인입니다.",
     "일반 빌드와 실연동 잠금은 유지됩니다.");
   return { exitCode: ok ? 0 : 1, text: lines.join("\n") };
 }
 
 if (import.meta.main) {
-  const report = diagnose(process.argv.slice(2));
-  console.log(report.text);
-  process.exitCode = report.exitCode;
+  console.error("직접 진단은 차단했습니다. 격리된 check:qualification 또는 check:research를 사용하세요.");
+  process.exitCode = 1;
 }

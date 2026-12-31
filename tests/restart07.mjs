@@ -1,0 +1,117 @@
+// 연구 빌드 전용 파일 DB 시험. 부모가 만든 새 임시 경로에서만 시험 자식을 강제 종료한다.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+
+const stages = [
+  "prepare", "enter", "receive", "settled", "update",
+  "before-commit-pass", "after-commit-pass", "before-commit-fail", "after-commit-fail",
+  "claim-failure", "claim-readonly", "transfer-revoked", "transfer-clock",
+  "claim-quarantine", "claim-replaced", "proof-lost", "proof-changed",
+  "transfer-fail-revoked", "transfer-fail-clock",
+  "intent-committed", "intent-failure", "reentrant-open", "lease-other", "blocked-commit",
+  "last-revoke", "meter-copy", "proof-phase", "transfer-final", "transfer-begin",
+  "proof-pending",
+  "finalized-revoked", "finalized-nested", "observe-expired", "other-open", "previous-packet",
+  "proof-received", "transfer-ack-revoked", "transfer-ack-clock", "transfer-ack-fallback",
+  "replace-enter", "replace-submit", "replace-settled", "transfer-replace", "nested-enter", "nested-submit",
+];
+assert.equal(stages.length, 45);
+assert.equal(new Set(stages).size, stages.length);
+const name = /^ai-collab-07-[a-z0-9]{6}$/i;
+const worker = join(import.meta.dirname, "restart07-child.mjs");
+
+// 부모는 승인된 소스와 빌드 입력의 지문만 읽는다. 산출물을 실행하거나 DB를 열지 않는다.
+const modules = [
+  "core/budget", "core/contracts",
+  "providers/local-policy", "providers/mock-policy", "providers/mock-protocol", "providers/mock-records",
+  ...["billing", "diagnose", "journal", "memory", "policy", "protocol", "records",
+    "research", "routes", "transfer", "trial"].map(name => "qualification/" + name),
+];
+const inputs = ["tsconfig.json", "package.json", "package-lock.json", "scripts/research-build.mjs",
+  "scripts/research-diagnostic.mjs",
+  ...modules.map(name => "src/" + name + ".ts")].sort();
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+function inputDigest() {
+  return sha(JSON.stringify(inputs.map(name => {
+    const path = resolve(import.meta.dirname, "..", name);
+    const stat = lstatSync(path);
+    assert.ok(stat.isFile() && stat.nlink === 1 && !stat.isSymbolicLink() &&
+      realpathSync.native(path).toLowerCase() === path.toLowerCase());
+    return [name, sha(readFileSync(path))];
+  })));
+}
+
+// 중단 직전에도 대역의 생성·송신·종료 계수를 부모가 대조한다.
+// 과거 응답 시험에서 최초 정상 대조와 변형 시험은 각각 한 번 실행된다.
+function interruptedCounts(stage) {
+  if (/^(transfer-|claim-|intent-)/.test(stage) ||
+      ["prepare", "enter", "reentrant-open", "lease-other", "other-open", "replace-enter", "nested-enter"].includes(stage)) return "0:0:0";
+  if (stage === "receive") return "1:1:0";
+  if (["observe-expired", "replace-submit", "nested-submit"].includes(stage)) return "1:0:1";
+  if (stage === "previous-packet") return "2:2:2";
+  return "1:1:1";
+}
+
+async function run(dir, stage, verify) {
+  assert.equal(inputDigest(), originalInput, "시험 도중 연구 입력이 바뀌었습니다.");
+  const child = spawn(process.execPath, [
+    "--permission", "--allow-fs-read=" + worker,
+    "--allow-fs-read=" + resolve(import.meta.dirname, "../research-dist"),
+    "--allow-fs-read=" + dir, "--allow-fs-write=" + dir, worker, stage, verify ? "verify" : "interrupt", originalInput,
+  ], { cwd: dir, env: { TEMP: dir, TMP: dir }, stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+  const timer = setTimeout(() => child.kill(), 20_000);
+  let text = "", stopped = false;
+  const expectedReady = "READY:" + stage + ":" + interruptedCounts(stage) + "\n";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", value => {
+    text += value;
+    if (!verify && text === expectedReady) stopped = child.kill();
+  });
+  try {
+    const [code] = await once(child, "close");
+    if (verify) {
+      assert.equal(code, 0);
+      if (stage === "control") {
+        assert.equal(text, "CONTROL:3:3:3\n");
+        return;
+      }
+      const expected = stage === "after-commit-pass" ? 1 : 0;
+      assert.equal(text, "RECOVERED:" + stage + ":0:0:0:" + [expected, expected, expected].join(":") + "\n");
+    } else {
+      assert.equal(text, expectedReady);
+      assert.ok(stopped);
+      assert.notEqual(code, 0);
+    }
+  } finally { clearTimeout(timer); }
+}
+
+assert.equal(process.argv.length, 2, "복구 시험 부모는 실행 인수를 받지 않습니다.");
+const originalInput = inputDigest();
+const temp = realpathSync(tmpdir());
+const dir = mkdtempSync(join(temp, "ai-collab-07-"));
+const original = lstatSync(dir, { bigint: true });
+try {
+  await run(dir, "control", true);
+  console.log("T07-A 대조 PASS · 입력 지문 불일치 확인 · 단독·공용·공유 검사 중 대역 각각 생성·송신·종료 1건 검출");
+  for (const stage of stages) {
+    await run(dir, stage, false);
+    await run(dir, stage, true);
+    const result = stage.startsWith("transfer-") ? "공유 승인 재사용 거부 · 판정상 전달 0건 · 대역 생성·송신·종료 각 0건" :
+      stage.startsWith("intent-") || stage.startsWith("proof-") || stage === "claim-quarantine"
+        ? "미완료 또는 손상 원장 복원 거절 · 생성 및 요청 0건" :
+      stage === "after-commit-pass" ? "확정 유지 · 중복 0건 · 새 합성 승인 1건 통과" :
+        "동결 · 실행 후보 4경로 생성 및 요청 0건";
+    console.log("T07-A", stage, "강제 종료 후 복구 PASS ·", result);
+  }
+  assert.equal(inputDigest(), originalInput, "시험 중 입력이 변경되었습니다.");
+} finally {
+  const current = lstatSync(dir, { bigint: true });
+  assert.ok(name.test(basename(dir)) && realpathSync(dir) === dir && dirname(dir) === temp &&
+    current.isDirectory() && !current.isSymbolicLink() && current.ino === original.ino && current.dev === original.dev);
+  rmSync(dir, { recursive: true, maxRetries: 6, retryDelay: 150 });
+}

@@ -1,43 +1,128 @@
 import { sampleA, type BudgetInput } from "../core/budget.ts";
 import type { Provider } from "../core/contracts.ts";
 import { memoryEvidence } from "../providers/mock-policy.ts";
-import { openMemory } from "../providers/mock-protocol.ts";
-import type { Meter } from "./billing.ts";
+import { assertUnusedSignal, openMemory } from "../providers/mock-protocol.ts";
+import type { Meter, Stage, Ticket } from "./billing.ts";
 import { targetFor, type Target } from "./policy.ts";
-import { sampleEvents } from "./protocol.ts";
-import type { MemoryPort } from "./trial.ts";
+import { bindExecution, claimPacketIssuer, requestFor, sampleEvents, type Execution } from "./protocol.ts";
+import { syntheticResearch } from "./research.ts";
+import type { ResearchRoute } from "./routes.ts";
+import { takeOpenGrant, type MemoryPort } from "./trial.ts";
+
+export { memoryCounts } from "../providers/mock-protocol.ts";
 
 // 시각과 근거는 한 모의 시나리오 안에서만 유효하다. 인증·파일·환경 입력이 없다.
 export function syntheticObservation(target: Target) {
   return {
     request: { target, input: sampleA },
+    research: syntheticResearch(target),
     evidence: memoryEvidence(target, 1, 100),
   };
 }
 
-export function memoryPort(provider: Provider, attempt = 1): MemoryPort {
-  const target = targetFor(provider, attempt);
+// 합성 자료와 오류만 주입한다. 등록된 생성·송신·종료·측정 함수는 교체하지 않는다.
+interface Scenario {
+  includedDelta?: 0 | 1;
+  onOpen?(signal: AbortSignal): void;
+  onSend?(input: BudgetInput): void;
+  events?(events: readonly unknown[], wrap: (event: unknown) => unknown): Iterable<unknown>;
+  close?(signal: AbortSignal): { exitCode: number | null; cleaned: boolean | null };
+  measure?(stage: Stage, sample: Meter): unknown;
+}
+type Runner = ReturnType<MemoryPort["open"]>;
+const ports = new WeakMap<Execution, MemoryPort>();
+const receipts = new WeakMap<Runner, symbol>();
+const readings = new WeakMap<Ticket, { original: Meter; snapshot: Readonly<Meter> }>();
+
+// 발행자만 원본과 발행 순간의 전체 수치를 등록한다. 대조표와 영수증을 다시 붙인 사본은 제외한다.
+export function issuedReading(ticket: Ticket, value: unknown) {
+  const reading = readings.get(ticket);
+  return reading && reading.original === value ? reading.snapshot : undefined;
+}
+export function registeredPort(binding: Execution) { return ports.get(binding); }
+export function closedReceipt(runner: Runner) { return receipts.get(runner); }
+
+export function memoryPort(provider: Provider, attempt = 1, channel?: ResearchRoute, scenario: Scenario = {}): MemoryPort {
+  if (channel === "siwc") throw new RangeError("SIWC는 실행 대역 없이 검토만 합니다.");
+  const target = targetFor(provider, attempt, channel);
   let now = 10;
-  const start: Meter = {
+  const binding = bindExecution(target);
+  const issue = claimPacketIssuer(binding);
+  const { onOpen, onSend, events, close, measure, includedDelta = 1 } = scenario;
+  if (includedDelta !== 0 && includedDelta !== 1) throw new RangeError("합성 포함량 오류");
+  let reading = 0;
+  let active: Ticket | undefined;
+  let current: Runner | undefined;
+  const start: Omit<Meter, "ticket" | "reading" | "receipt"> = {
     target, at: 10, attributable: true, settled: true, included: 1, debit: 0, purchase: 0, reload: 0,
     overage: 0, paidFeature: 0, organization: 0, other: 0,
   };
-  return {
-    kind: "memory", target,
+  const port: MemoryPort = {
+    kind: "memory", target, binding,
     now: () => now,
     observe: () => syntheticObservation(target),
-    meter(stage) {
-      if (stage === "before") return { ...start };
-      now = stage === "final" ? 12 : 11;
-      return { ...start, at: now, included: 2, settled: stage === "final" };
+    meter(stage, ticket) {
+      if (ticket.binding !== binding || ticket.stage !== stage || readings.has(ticket)) throw new Error("측정 대상 불일치");
+      if (stage === "before") {
+        if (active) throw new Error("이전 시험이 끝나지 않았습니다.");
+        active = ticket;
+      } else {
+        if (active?.request !== ticket.request) throw new Error("미실행 또는 다른 시도의 측정");
+        now++;
+      }
+      const sample: Meter = { ...start, at: now, ticket, reading: ++reading,
+        receipt: current ? receipts.get(current) ?? null : null,
+        included: stage === "before" ? 1 : 1 + includedDelta, settled: stage !== "immediate" };
+      readings.set(ticket, { original: sample, snapshot: Object.freeze({ ...sample }) });
+      return measure ? measure(stage, sample) : sample;
     },
     open(signal) {
-      return openMemory(signal, (input: BudgetInput) => {
+      assertUnusedSignal(signal);
+      const request = requestFor(signal);
+      function revoke() { ports.delete(binding); }
+      if (signal.aborted || active?.request !== request || current || !ports.has(binding) ||
+          !takeOpenGrant(binding, signal)) {
+        revoke();
+        throw new Error("허용되지 않은 대역 생성");
+      }
+      let receipt: symbol | undefined;
+      let closed = false;
+      const wrap = (event: unknown) => issue(request, event);
+      const runner = openMemory(signal, (input: BudgetInput) => {
+        if (input !== sampleA) throw new Error("승인된 합성 입력만 허용합니다.");
+        onSend?.(input);
         const people = input.applicants - input.cancelled;
-        return sampleEvents(provider, attempt, {
+        const replies = sampleEvents(provider, attempt, {
           people, amount: people * input.unitPrice, cancelled: input.cancelled,
-        });
+        }).map(wrap);
+        receipt = Symbol();
+        return replies;
+      }, {
+        prepare() {
+          onOpen?.(signal);
+          if (!ports.has(binding)) throw new Error("생성 중 승인 폐기");
+        },
+        revoke,
       });
+      const instance: Runner = Object.freeze({
+        binding, request,
+        send(input: BudgetInput) {
+          const replies = runner.send(input);
+          return events && replies.length ? events(replies, wrap) : replies;
+        },
+        close() {
+          if (closed) throw new Error("이미 종료한 대역입니다.");
+          closed = true;
+          const result = runner.close();
+          // 실행과 종료를 확인한 이 인스턴스에서만 정산 영수증을 발행한다.
+          if (receipt) receipts.set(instance, receipt);
+          return close ? close(signal) : result;
+        },
+      });
+      current = instance;
+      return instance;
     },
   };
+  ports.set(binding, Object.freeze(port));
+  return port;
 }

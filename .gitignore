@@ -1,6 +1,7 @@
 # npm, 컴파일, 시험 및 Windows 설치물
 node_modules/
 dist/
+research-dist/
 build/
 out/
 release/

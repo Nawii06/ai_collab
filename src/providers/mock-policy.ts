@@ -14,7 +14,13 @@ export function mockIdentity(provider: Provider) {
   } as const;
 }
 
-type Binding = ReturnType<typeof mockIdentity> & { readonly policy: string };
+type Identity = ReturnType<typeof mockIdentity>;
+type Binding = Omit<Identity, "route" | "protocol"> & {
+  readonly route: Identity["route"] | "codex-app-server" | "claude-sdk" | "siwc";
+  readonly protocol: Identity["protocol"] | "memory/exec-json/1" | "memory/server-notice/1" |
+    "memory/print-stream/1" | "memory/sdk-message/1" | "policy-only";
+  readonly policy: string;
+};
 export type Reason = Readonly<{ field: string; state: "fail" | "unknown"; label: string }>;
 
 const common = {
