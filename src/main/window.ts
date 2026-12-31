@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, session } from "electron";
+import { app, BrowserWindow, clipboard, session } from "electron";
 import { SqliteStore } from "../storage/sqlite.ts";
 import { allowResource, commands, dispatchRoom, isRoomPage } from "./ipc.ts";
 import { Session } from "./session.ts";
+import { ToolDesk } from "./tools.ts";
+import { dispatchTool, toolChannels } from "./tool-ipc.ts";
+import type { Workspaces } from "../tools/workspace.ts";
 
 const documentPath = join(import.meta.dirname, "../renderer/index.html");
 const page = pathToFileURL(documentPath).href;
 
-export function createWindow(store = new SqliteStore(join(app.getPath("userData"), "room.sqlite"))): BrowserWindow {
+export function createWindow(store = new SqliteStore(join(app.getPath("userData"), "room.sqlite")),
+  writeClipboard: (text: string) => void = text => clipboard.writeText(text), files?: Workspaces): BrowserWindow {
   // 작업은 메인의 SQLite에만 저장하고 브라우저 세션은 분리한다.
   const isolated = session.fromPartition("room-" + randomUUID(), { cache: false });
   isolated.setPermissionCheckHandler(() => false);
@@ -46,7 +50,9 @@ export function createWindow(store = new SqliteStore(join(app.getPath("userData"
     },
   });
   win.setMenu(null);
-  win.on("page-title-updated", event => event.preventDefault());
+  win.on("page-title-updated", (event, title) => {
+    if (!["AI 협업실 · 모의 실행", "AI 협업실 · 사용자 인계"].includes(title)) event.preventDefault();
+  });
   const contents = win.webContents;
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", event => event.preventDefault());
@@ -55,12 +61,17 @@ export function createWindow(store = new SqliteStore(join(app.getPath("userData"
   contents.on("will-attach-webview", event => event.preventDefault());
 
   const room = new Session(snapshot => {
+    tools.reset();
     if (isRoomPage(contents, page)) contents.mainFrame.send("room:event", snapshot);
-  }, 700, store);
+  }, 700, store, writeClipboard);
+  const tools = new ToolDesk(store, () => room.snapshot(), files);
+  contents.on("did-start-navigation", () => tools.reset());
   const ipc = contents.ipc;
-  for (const channel of commands) {
+  const channels = [...commands, ...toolChannels];
+  for (const channel of channels) {
     ipc.handle(channel, (source, ...args) => {
       try {
+        if (toolChannels.includes(channel)) return dispatchTool(contents, page, tools, source, channel, args);
         return dispatchRoom(contents, page, room, source, channel, args);
       } catch {
         // Electron의 기본 오류 출력에 로컬 경로나 호출 스택을 남기지 않는다.
@@ -69,7 +80,7 @@ export function createWindow(store = new SqliteStore(join(app.getPath("userData"
     });
   }
   contents.once("destroyed", () => {
-    for (const channel of commands) ipc.removeHandler(channel);
+    for (const channel of channels) ipc.removeHandler(channel);
     room.dispose();
   });
 

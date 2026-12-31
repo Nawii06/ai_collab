@@ -502,7 +502,7 @@ test("T02-B | BUG-015 정상 close 경로의 마지막 줄·종료 판정도 폴
         }) + "\n");
         if (scenario === "valid" || scenario === "ok") {
           child.stdout.write('{"type":"system","subtype":"init","tools":[],"agents":[],"mcp_servers":[],"plugins":[],"skills":[]}\n');
-          child.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text }));
+          child.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: text }));
         }
         child.emit("close", scenario === "exit" ? 1 : 0);
       };
@@ -643,7 +643,7 @@ for (const target of ["home", "cache", "linked", "empty"] as const) {
       if (target === "cache") state.entries.add(path.join(cache, "store"));
       if (target === "linked") state.link = cache;
       child.stdout.write('{"type":"system","subtype":"init"}\n');
-      child.stdout.write('{"type":"result","subtype":"success","is_error":false,"result":"합성 결과"}\n');
+      child.stdout.write('{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"합성 결과"}\n');
       child.emit("close", 0);
     };
     const result = execute(windowsDriver(trust), {

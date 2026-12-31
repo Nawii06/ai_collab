@@ -6,6 +6,8 @@ export const sampleFile = "현장실습_참여자별_지원금_신청현황_및_
 export const projects: Record<Project, string> = { "project-a": "프로젝트 A", "project-b": "프로젝트 B" };
 export const samples: Record<Subject, { label: string; title: string; request: string; file: string }> = {
   budget: { label: "예산 A", title: "지급 예정액 검산", request: example, file: sampleFile },
+  budgetB: { label: "예산 B", title: "지원액 검산",
+    request: "7명 중 2명이 취소했습니다. 1인당 300,000원 기준으로 총액을 검토해 주세요.", file: "지원금_신청_취소_예시_B.csv" },
   notice: {
     label: "공지 A", title: "참여기업 안내문",
     request: "승인된 변경 공지를 반영해 참여기업 회신 기한을 안내하는 제목과 본문을 작성해 주세요.",
@@ -20,23 +22,35 @@ export const samples: Record<Subject, { label: string; title: string; request: s
 export const names = { codex: "GPT", claude: "Claude", system: "협업실", user: "나" };
 export const states: Record<Status, string> = {
   queued: "대기 중", running: "진행 중", waiting_approval: "확인 대기", paused: "일시정지",
-  completed: "완료", cancelled: "취소됨", failed: "실패",
+  completed: "완료", cancelled: "취소됨", failed: "실패", stopping: "종료 확인 중",
+  uncertain: "종료 미확정", waiting_decision: "판단 대기",
 };
 export const kinds: Record<WorkEvent["kind"], string> = {
   status: "진행", proposal: "제안", evidence: "근거", objection: "이견", decision: "결정",
   error: "오류", approval: "승인", result: "최종 결과", artifact: "산출물",
 };
-export const workflows = { parallel: "병렬 작업", review: "교차 검토", debate: "의견 조율" };
+export const workflows = { parallel: "병렬 작업", cross: "교차 검토", consensus: "의견 조율" };
 export const scenarios: Record<Scenario, string> = {
   normal: "정상 진행", failure: "검토자 실패", auth: "인증 필요", approval: "공유 승인 요청",
-  permission: "작성 권한 부족", conflict: "이견 지속",
+  permission: "작성 권한 부족", conflict: "이견 지속 · 예산 A", wrong: "동일 오답 · 예산 A",
+  expired: "진행 중 자격 상실",
 };
 export const other = (p: Provider) => p === "codex" ? "claude" : "codex";
 export const role = (p: Provider, writer: Provider) => p === writer ? "작성자" : "검토자";
 export const isBusy = (task: RoomTask | null) =>
-  !!task && ["queued", "running", "paused", "waiting_approval"].includes(task.status);
+  !!task && ["queued", "running", "paused", "waiting_approval", "waiting_decision", "stopping", "uncertain"].includes(task.status);
 export const time = (at: string) =>
   new Date(at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+// 시도 한도는 예약부터 차감한다. 실행은 대역 진입이 확인된 이 작업의 시도만 센다.
+export function attemptSummary(work: Pick<RoomTask, "calls" | "attempts">, confirmed?: readonly string[]) {
+  const used = "예약 포함 시도 " + work.calls + "건";
+  if (!confirmed || new Set(confirmed).size !== confirmed.length ||
+      confirmed.some(id => !work.attempts.some(attempt => attempt.attemptId === id))) {
+    return used + " · 실행 확인 자료 없음";
+  }
+  return used + " · 실행 확인 " + confirmed.length + "건";
+}
 
 export function enterSubmits(key: string, shift: boolean, composing: boolean, code: number) {
   return key === "Enter" && !shift && !composing && code !== 229;

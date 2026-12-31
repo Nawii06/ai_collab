@@ -2,17 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Provider } from "../src/core/contracts.ts";
 import { CliFailure, type FailureCode } from "../src/providers/failure.ts";
-import { fixedModels } from "../src/providers/isolation.ts";
+import { checkedVersions, fixedModels, limits } from "../src/providers/stream-contract.ts";
 import { CliStream } from "../src/providers/stream.ts";
 
 const answer = "지급 대상 9명\n합계 18,000,000원";
 const message = { type: "item.completed", item: { type: "agent_message", text: answer } };
 const turn = { type: "turn.completed" };
-const result = { type: "result", subtype: "success", is_error: false, result: answer };
+const result = { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: answer };
 const rows = {
   codex: [message, turn],
   claude: [result],
 };
+
+test("T02-A · D13 | 단발 합성 표본의 Codex CLI exec JSONL · Claude Code print stream-json 버전을 고정한다", () => {
+  assert.deepEqual(checkedVersions, { codex: "0.180.0-alpha.5.1", claude: "2.1.356" });
+  assert.equal(limits.bytes, 4 * 1024 * 1024);
+  assert.equal(limits.timeoutMs, 120_000);
+});
 
 function jsonl(...values: unknown[]): Buffer {
   return Buffer.from(values.map(v => JSON.stringify(v)).join("\r\n"));
@@ -50,7 +56,7 @@ for (const provider of ["codex", "claude"] as const) {
 
   test(`T02-A | ${provider} 한글·CRLF를 바이트마다 분할하고 마지막 개행 없이 완료`, () => {
     const stream = new CliStream(provider);
-    stream.write(Buffer.from('\n{"type":"unknown","text":"비공개"}\r\n'));
+    stream.write(Buffer.from("\n\r\n"));
     for (let i = 0; i < valid.length; i++) stream.write(valid.subarray(i, i + 1));
     assert.equal(stream.finish(0), answer);
     assert.equal(parse(provider, Buffer.concat([valid, Buffer.from("\n")])), answer);
@@ -70,7 +76,8 @@ for (const provider of ["codex", "claude"] as const) {
     const late = { type: "error", message: "비공개" };
     assert.throws(() => parse(provider, jsonl(...rows[provider], late)), fails("provider_error"));
     assert.throws(() => parse(provider, jsonl(...rows[provider], ...rows[provider])), fails("malformed"));
-    assert.throws(() => parse(provider, jsonl({ type: "unknown" })), fails("incomplete"));
+    assert.throws(() => parse(provider, jsonl({ type: "unknown" }, ...rows[provider])), fails("unexpected"));
+    assert.throws(() => parse(provider, Buffer.alloc(0)), fails("incomplete"));
   });
 
   test(`T02-A | ${provider} 오류 종류만 알려주고 이후 답변은 무시한다`, () => {
@@ -98,8 +105,89 @@ test("T02-A | Codex는 최종 메시지와 정상 턴 종료를 순서대로 확
     fails("malformed"));
 });
 
+test("T02-A · D13 | Codex의 항목 갱신과 최종 결과를 분리하고 중복 최종·추가 턴·미완료를 거부한다", () => {
+  const item = { ...message.item, phase: "final_answer", id: "sample" };
+  const start = { type: "item.started", item: { ...item, text: "" } };
+  const update = { type: "item.updated", item: { ...item, text: "비공개" } };
+  const final = { ...message, item };
+  assert.equal(parse("codex", jsonl({ type: "thread.started" }, { type: "turn.started" },
+    start, update, update, final, { ...turn, status: "completed" })), answer);
+  for (const duplicate of [final, message, { ...final, item: { ...item, text: "비공개" } }, update]) {
+    assert.throws(() => parse("codex", jsonl(final, duplicate, turn)), fails("malformed"));
+  }
+  for (const late of ["thread.started", "turn.started"]) {
+    assert.throws(() => parse("codex", jsonl(start, { type: late }, final, turn)), fails("denied"));
+  }
+  for (const status of ["running", "pending", "unknown", null]) {
+    assert.throws(() => parse("codex", jsonl(final, { ...turn, status })), fails("unexpected"));
+    assert.throws(() => parse("codex", jsonl({ ...final, status }, turn)), fails("unexpected"));
+    assert.throws(() => parse("codex", jsonl({ ...final, item: { ...item, status } }, turn)), fails("unexpected"));
+  }
+  assert.throws(() => parse("codex", jsonl({ ...final, item: { ...item, error: "비공개" } }, turn)), fails("provider_error"));
+});
+
+test("T02-A · D13 | App Server RPC·재시도·다른 프로토콜과 중복 JSON 필드를 단발 성공으로 처리하지 않는다", () => {
+  const rpc = { method: "turn/completed", params: { turn: { status: "completed" } } };
+  assert.throws(() => parse("codex", jsonl(message, rpc, turn)), fails("malformed"));
+  for (const control of [rpc, { turn: { status: "failed" } }, { willRetry: true }, { jsonrpc: "2.0" }]) {
+    assert.throws(() => parse("codex", jsonl(message, { ...turn, ...control })), fails("unexpected"));
+  }
+  assert.throws(() => parse("codex", jsonl(result, message, turn)), fails("unexpected"));
+  assert.throws(() => parse("claude", jsonl(message, turn, result)), fails("unexpected"));
+  for (const [provider, raw] of [
+    ["codex", '{"type":"turn.failed","\\u0074ype":"turn.completed"}'],
+    ["codex", '{"type":"item.completed","item":{"type":"error","type":"agent_message","text":"비공개"}}'],
+    ["claude", '{"type":"result","subtype":"success","is_error":true,"is_error":false,"result":"비공개"}'],
+  ] as const) {
+    assert.throws(() => parse(provider, Buffer.from(raw)), { code: "unexpected", origin: "duplicate_field" });
+  }
+});
+
+test("T02-A · D13 | Claude 단발 종료 사유와 추가 결과·버전·상태를 검사하고 실패 뒤 성공을 무시한다", () => {
+  for (const stop_reason of [null, undefined, "refusal", "max_tokens", "unknown"]) {
+    assert.throws(() => parse("claude", jsonl({ ...result, stop_reason }, result)), {
+      code: "unexpected", origin: "stop_reason",
+    });
+  }
+  for (const change of [{ status: "pending" }, { earlier_results: [result] }, { will_retry: true },
+    { structured_output: { answer: "비공개" } }]) {
+    assert.throws(() => parse("claude", jsonl({ ...result, ...change })), fails("unexpected"));
+  }
+  const init = { type: "system", subtype: "init", claude_code_version: "미지원" };
+  assert.throws(() => parse("claude", jsonl(init, result)), fails("unexpected"));
+  assert.throws(() => parse("claude", jsonl(result, { type: "assistant", message: { content: [] } })), fails("malformed"));
+});
+
+test("T02-A · D13 | Claude 증분·동일 메시지의 완성 블록과 최종 결과를 중복 합산하지 않는다", () => {
+  const partial = (event: object) => ({ type: "stream_event", event });
+  const id = "synthetic";
+  const start = partial({ type: "message_start", message: { id, content: [] } });
+  const begin = partial({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  const delta = partial({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "지급" } });
+  const end = partial({ type: "content_block_stop", index: 0 });
+  const stop = partial({ type: "message_stop" });
+  const block = (id: string, text: string) => ({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+  const complete = [block(id, "지급 대상 9명"), block(id, "합계 18,000,000원")];
+  const frames = [start, begin, delta, end, partial({ type: "message_delta", delta: { stop_reason: "end_turn" } }), stop];
+  assert.equal(parse("claude", jsonl(...frames, ...complete, result)), answer);
+  assert.throws(() => parse("claude", jsonl(...frames, ...complete)), fails("incomplete"));
+  assert.throws(() => parse("claude", jsonl(start, begin, delta, result)), fails("incomplete"));
+  assert.throws(() => parse("claude", jsonl(start, begin, stop, result)), fails("unexpected"));
+  assert.throws(() => parse("claude", jsonl(start, begin, end, begin, end, stop, result)), fails("unexpected"));
+  const ending = partial({ type: "message_delta", delta: { stop_reason: "end_turn" } });
+  assert.throws(() => parse("claude", jsonl(start, ending, ending, stop, result)), fails("malformed"));
+  assert.throws(() => parse("claude", jsonl(start, ending, begin, end, stop, result)), fails("malformed"));
+  assert.throws(() => parse("claude", jsonl(start, ending, result)), fails("incomplete"));
+  assert.throws(() => parse("claude", jsonl(...frames, start, result)), fails("denied"));
+  assert.throws(() => parse("claude", jsonl(...complete, block("다른 메시지", answer), result)), fails("denied"));
+  assert.throws(() => parse("claude", jsonl({ type: "assistant", message: { content: [] } },
+    block(id, answer), result)), fails("denied"));
+  const strict = new CliStream("claude", true);
+  assert.throws(() => strict.write(jsonl(start, result)), { code: "unexpected", origin: "event_type" });
+});
+
 test("T02-A | Claude는 명시적인 is_error=false와 유효한 최종 본문을 확인한다", () => {
-  assert.equal(parse("claude", jsonl({ ...result, subtype: undefined })), answer);
+  assert.throws(() => parse("claude", jsonl({ ...result, subtype: undefined })), fails("unexpected"));
   for (const change of [{ is_error: undefined }, { is_error: "false" }, { result: null }, { result: "" }]) {
     assert.throws(() => parse("claude", jsonl({ ...result, ...change })), fails("malformed"));
   }
@@ -306,7 +394,7 @@ test("T02-B | 도구 상태·요청·권한 거부도 즉시 차단하되 활동
 test("T02-B | Claude 중첩 메시지의 도구 요청·결과와 서버 사용량을 빠짐없이 검사한다", () => {
   const nested = (data: unknown) => ({ type: "stream_event", event: { type: "message_start", message: data } });
   assertToolBlock("claude", nested({ content: [{ type: "text" }, { type: "tool_use", id: "비공개" }] }), "request");
-  assertToolBlock("claude", nested({ content: [{ type: "tool_result" }] }), "activity");
+  assertToolBlock("claude", nested({ content: [{ type: "tool_result" }] }), "result");
   assertToolBlock("claude", nested({ usage: { server_tool_use: { web_search_requests: 1 } } }), "usage");
   assertToolBlock("claude", nested({ usage: { server_tool_use: { web_search_requests: "0" } } }), "invalid");
   assertToolBlock("claude", { ...result, modelUsage: { [fixedModels.claude.model]: { webFetchRequests: 1 } } }, "usage");
@@ -325,7 +413,7 @@ test("T02-B | 일반 본문의 제어 신호 예시와 초기화 외부의 동�
     content: [{ type: "text", text }], usage: { server_tool_use: { web_search_requests: 0 } },
   } } };
   const data = { ...result, result: text, skills: ["예시"], plugin_errors: ["예시"] };
-  assert.equal(parse("claude", jsonl(nested, data)), text);
+  assert.equal(parse("claude", jsonl(nested, { type: "stream_event", event: { type: "message_stop" } }, data)), text);
   assert.equal(parse("codex", jsonl({ ...message, item: { ...message.item, text } }, turn)), text);
 });
 
@@ -400,6 +488,7 @@ test("T02-B | 명시적 모델 대체·빠른 처리·추가 턴은 정상 응�
   const start = { type: "turn.started" };
   assert.throws(() => parse("codex", jsonl(start, start, message, turn)), fails("denied"));
   assert.throws(() => parse("claude", jsonl({ ...result, num_turns: 2 })), fails("denied"));
+  assert.throws(() => parse("claude", jsonl({ ...result, num_turns: null })), fails("denied"));
 });
 
 test("T02-B | 지정 모델과 강도·일반 속도만 명시되거나 메타데이터가 없으면 본문을 그대로 보존한다", () => {

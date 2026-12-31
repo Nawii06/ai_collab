@@ -1,4 +1,5 @@
 import { describe, safeDetail, type StderrDetail } from "./codex-stderr.ts";
+import { describePlugins, safePluginDetail, type PluginDetail } from "./claude-plugins.ts";
 import {
   describeClaude, describeWriteOrder, safeClaudeDetail, safeWriteOrder, type ClaudeDetail, type WriteOrderDetail,
 } from "./claude-subtype.ts";
@@ -49,6 +50,7 @@ const toolSignals = {
   agents: "초기 에이전트 목록", skills: "초기 스킬 목록", plugin_errors: "초기 플러그인 로드 오류",
   mcp_server_errors: "초기 MCP 서버 설정 오류",
   status: "도구·위임 상태 알림", request: "도구·위임 요청", denied: "도구 권한 거부",
+  result: "도구 결과 보고 · 실행 성공 미확인",
   usage: "서버 도구 사용 보고", activity: "도구·위임 사건", invalid: "도구 제어 정보 형식 오류",
 } as const;
 type ToolSignal = keyof typeof toolSignals;
@@ -87,9 +89,10 @@ export class CliFailure extends Error {
   readonly stderrDetail: StderrDetail | undefined;
   readonly claudeDetail: ClaudeDetail | undefined;
   readonly writeOrder: WriteOrderDetail | undefined;
+  readonly pluginDetail: PluginDetail | undefined;
 
   constructor(code: FailureCode, kind?: ToolSignal, origin?: FailureOrigin, detail?: StderrDetail,
-    claude?: ClaudeDetail | WriteOrderDetail) {
+    claude?: ClaudeDetail | WriteOrderDetail | PluginDetail) {
     const safeCode = typeof code === "string" && Object.hasOwn(messages, code) ? code : "process";
     const signalKind = safeCode === "tool" && typeof kind === "string" && Object.hasOwn(toolSignals, kind)
       ? kind : undefined;
@@ -97,7 +100,9 @@ export class CliFailure extends Error {
     const stderrDetail = safeCode === "unexpected" && source === "stderr" ? safeDetail(detail) : undefined;
     const claudeDetail = safeCode === "unexpected" && source === "event_subtype" ? safeClaudeDetail(claude) : undefined;
     const writeOrder = safeCode === "unexpected" && source === "write_order" ? safeWriteOrder(claude) : undefined;
+    const pluginDetail = signalKind === "plugins" && source === "stdout" ? safePluginDetail(claude) : undefined;
     super(messages[safeCode] + (signalKind ? " (" + toolSignals[signalKind] + ")" : "") +
+      (pluginDetail ? " (" + describePlugins(pluginDetail) + ")" : "") +
       (stderrDetail ? " (" + describe(stderrDetail) + ")" : "") +
       (claudeDetail ? " (" + describeClaude(claudeDetail) + ")" : "") +
       (writeOrder ? " [표준 출력 · Claude 기록 시각 · " + describeWriteOrder(writeOrder) + "]" :
@@ -108,6 +113,7 @@ export class CliFailure extends Error {
     this.stderrDetail = stderrDetail;
     this.claudeDetail = claudeDetail;
     this.writeOrder = writeOrder;
+    this.pluginDetail = pluginDetail;
   }
 
   static unexpected(origin: FailureOrigin, claude?: ClaudeDetail | WriteOrderDetail) {
@@ -116,8 +122,18 @@ export class CliFailure extends Error {
 
   // 원본 예외의 메시지·스택·임의 속성을 중단 알림이나 호출자에게 복사하지 않는다.
   static copy(error: CliFailure, fallback?: FailureOrigin) {
+    if (error.code === "limit" && error instanceof MemoryQuotaWarning) return new MemoryQuotaWarning();
     return new CliFailure(error.code, error.signalKind, error.origin ?? fallback, error.stderrDetail,
-      error.origin === "write_order" ? error.writeOrder : error.claudeDetail);
+      error.signalKind === "plugins" ? error.pluginDetail :
+        error.origin === "write_order" ? error.writeOrder : error.claudeDetail);
+  }
+}
+
+// 상위 차단 분류는 limit으로 유지한다. 대역의 표준 출력 경고만으로 소진을 단정하지 않는다.
+export class MemoryQuotaWarning extends CliFailure {
+  constructor() {
+    super("limit", undefined, "stdout");
+    this.message = "사용 한도 경고로 모의 실행을 중단했습니다.";
   }
 }
 

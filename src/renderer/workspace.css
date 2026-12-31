@@ -11,6 +11,7 @@
 }
 
 .workspace > .workspace-panel {
+  position: relative;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -25,6 +26,36 @@
 
 .workspace > .workspace-panel[hidden] {
   display: none;
+}
+
+.workspace-panel .card > .panel-heading {
+  padding-inline-end: calc(38px + var(--pad));
+}
+
+.workspace-panel > .workspace-zoom {
+  position: absolute;
+  inset: 15px clamp(10px, 1vw, 18px) auto auto;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #5b6e80;
+  background: transparent;
+}
+
+.workspace-panel > .workspace-zoom:is(:hover, [aria-pressed=true]) {
+  background: var(--pale);
+  color: var(--accent);
+}
+
+@media (max-width: 1100px) {
+  .workspace-panel > .workspace-zoom { top: 12px; }
+}
+
+@media (max-height: 700px) {
+  .workspace-panel > .workspace-zoom { top: 9px; }
 }
 
 .workspace > .workspace-divider {
@@ -73,6 +104,13 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   gap: 10px;
+}
+
+.workspace[data-maximized] {
+  grid-template-areas: "current";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
 }
 
 .workspace > .workspace-tabs {

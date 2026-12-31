@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Invocation, Mode, Provider, Runner, WorkEvent } from "../core/contracts.ts";
+import type { Invocation, Provider, Runner, RunnerMode, WorkEvent } from "../core/contracts.ts";
 import { CliFailure } from "./failure.ts";
 import { execute, type ProcessDriver } from "./process.ts";
 import {
@@ -7,7 +7,7 @@ import {
 } from "./readiness.ts";
 
 export type Inspect = (provider: Provider) => Profile;
-export type CliEvent = WorkEvent & { readonly mode: Mode };
+export type CliEvent = WorkEvent & { readonly mode: RunnerMode };
 
 export class Blocked extends Error {
   readonly code: BlockCode;

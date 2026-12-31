@@ -179,7 +179,7 @@ test("T02-B | BUG-014 각 불일치가 병렬 요청을 취소하고 후속 정�
       if (command.purpose === "auth") return simulate(command);
       if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
       return output(line + '\n{"type":"system","subtype":"init"}\n' +
-        '{"type":"result","subtype":"success","is_error":false,"result":"합성비공개"}\n');
+        '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"합성비공개"}\n');
     }, { strictModelOutput: true });
     const report = await runMockTrial(driver, ready);
     assert.equal(report.status, "failed");

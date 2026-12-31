@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { verifyBudget, won } from "../core/budget.ts";
-import type { Invocation, Mode, Provider, Runner } from "../core/contracts.ts";
+import type { Invocation, Provider, Runner, RunnerMode } from "../core/contracts.ts";
 import { Blocked, inspectProfile, prepareRunner, type CliEvent, type Inspect } from "./cli.ts";
 import type { StderrDetail } from "./codex-stderr.ts";
 import type { ClaudeDetail, WriteOrderDetail } from "./claude-subtype.ts";
+import type { PluginDetail } from "./claude-plugins.ts";
 import { cleanupLabels, CliFailure, type CleanupIssue, type FailureCode, type FailureOrigin } from "./failure.ts";
 import type { MockProcess } from "./mock-process.ts";
 import type { Command, ProcessDriver } from "./process.ts";
@@ -40,15 +41,17 @@ type FirstSignal = {
   stderrDetail?: StderrDetail;
   claudeDetail?: ClaudeDetail;
   writeOrder?: WriteOrderDetail;
+  pluginDetail?: PluginDetail;
 };
 type Report = {
-  mode: Mode;
+  mode: RunnerMode;
   modelCalls: number;
   events: CliEvent[];
 } & (
   | { status: "completed"; result: Totals; overlapMs?: number }
   | { status: "blocked" | "failed" | "cancelled"; code: BlockCode | FailureCode; message: string;
       origin?: FailureOrigin; stderrDetail?: StderrDetail; claudeDetail?: ClaudeDetail; writeOrder?: WriteOrderDetail;
+      signalKind?: NonNullable<CliFailure["signalKind"]>; pluginDetail?: PluginDetail;
       firstSignal?: FirstSignal; cleanup?: CleanupRecord[] }
 );
 
@@ -68,6 +71,7 @@ function cleanupReport(records: CleanupRecord[], first?: CliFailure | Blocked, s
       if (safe.stderrDetail) firstSignal.stderrDetail = safe.stderrDetail;
       if (safe.claudeDetail) firstSignal.claudeDetail = safe.claudeDetail;
       if (safe.writeOrder) firstSignal.writeOrder = safe.writeOrder;
+      if (safe.pluginDetail) firstSignal.pluginDetail = safe.pluginDetail;
     }
     summary = "[최초 중단] " + (provider ? providerLabels[provider] + " " : "") + safe.message;
   }
@@ -264,6 +268,8 @@ async function exchange(driver: ProcessDriver, inspect: Inspect, parent: AbortSi
     const prefix = source === "codex" ? "Codex " : source === "claude" ? "Claude Code " : "";
     return { mode, modelCalls: limit.total, events, status, code: cause.code, message: prefix + cause.message,
       ...(cause instanceof CliFailure && cause.origin ? { origin: cause.origin } : {}),
+      ...(cause instanceof CliFailure && cause.signalKind ? { signalKind: cause.signalKind } : {}),
+      ...(cause instanceof CliFailure && cause.pluginDetail ? { pluginDetail: cause.pluginDetail } : {}),
       ...(cause instanceof CliFailure && cause.stderrDetail ? { stderrDetail: cause.stderrDetail } : {}),
       ...(cause instanceof CliFailure && cause.claudeDetail ? { claudeDetail: cause.claudeDetail } : {}),
       ...(cause instanceof CliFailure && cause.writeOrder ? { writeOrder: cause.writeOrder } : {}) };

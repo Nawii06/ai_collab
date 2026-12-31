@@ -13,6 +13,9 @@ import { ready } from "./fixtures/readiness.ts";
 
 const claudeSafe = ["--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--settings",
   JSON.stringify({
+    syncClaudeAiPlugins: false,
+    syncClaudeAiSkills: false,
+    disableAllHooks: true,
     enabledPlugins: {
       "cc-plugin-agents-md@builtin": false,
       "cc-plugin-plugin-authoring@builtin": false,

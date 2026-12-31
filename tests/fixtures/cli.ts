@@ -6,11 +6,13 @@ export function output(text: string, exitCode = 0): Script {
   return { chunks: [{ channel: "stdout", data: text }], exitCode };
 }
 
+// 단발 합성 자료의 기준은 Codex CLI 0.180.0-alpha.5.1 exec JSONL과
+// Claude Code 2.1.356 print stream-json이다. 실제 도구를 실행해 얻은 출력은 사용하지 않는다.
 export function response(provider: Provider, text: string): Script {
   const lines = provider === "codex"
     ? [{ type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed" }]
     : [{ type: "system", subtype: "init", tools: [], agents: [], mcp_servers: [], plugins: [], skills: [] },
-      { type: "result", subtype: "success", is_error: false, result: text }];
+      { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: text }];
   const buf = Buffer.from(lines.map(line => JSON.stringify(line)).join("\r\n"));
   return {
     chunks: [

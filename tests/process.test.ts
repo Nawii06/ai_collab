@@ -401,7 +401,7 @@ test("T02-B | 실연동 정책 대역은 미확인 사건·진단·손상 신호
       async run(_, signal, receive) {
         receive(channel, Buffer.from(line + "\n"));
         immediate = signal.aborted && risks.length === 1;
-        receive("stdout", Buffer.from('{"type":"result","subtype":"success","is_error":false,"result":"늦은 응답"}\n'));
+        receive("stdout", Buffer.from('{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"늦은 응답"}\n'));
         return 0;
       },
     };

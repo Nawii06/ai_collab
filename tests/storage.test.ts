@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { approvedSharing } from "./sharing-fixture.ts";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { WorkEvent } from "../src/core/contracts.ts";
 import type { Project, RoomTask } from "../src/core/room.ts";
+import { accept, begin, pauseWork, prepare, stop } from "../src/core/room-state.ts";
+import { mockAnswer } from "../src/providers/room-mock.ts";
 import { SqliteStore } from "../src/storage/sqlite.ts";
 
 function event(work: RoomTask, seq: number): WorkEvent {
@@ -13,14 +16,20 @@ function event(work: RoomTask, seq: number): WorkEvent {
   };
 }
 
+function active() {
+  return begin({ requestId: randomUUID(), assignment: "auto", workflow: "cross",
+    ...approvedSharing(),
+    writer: "codex", request: "합성 예산 검산", scenario: "normal" }, "project-a");
+}
+
 function sample(projectId: Project = "project-a"): RoomTask {
   const taskId = randomUUID();
   const work: RoomTask = {
     taskId, requestId: randomUUID(), attemptId: randomUUID(), status: "running",
     subject: "budget", scenario: "normal", reason: "합성 예산 검토",
-    calls: 1, rounds: 0, events: [], turns: [],
+    revision: 1, maxAttempts: 6, attempts: [], calls: 0, rounds: 0, events: [], turns: [],
     task: {
-      taskId, projectId, mode: "mock", assignment: "auto", workflow: "review",
+      taskId, projectId, mode: "mock", assignment: "auto", workflow: "cross",
       writer: "codex", reviewer: "claude", request: "예산 검산", maxRounds: 2,
     },
     providers: {
@@ -69,9 +78,9 @@ test("T04-C | 조회, 요청 중복, 소유권과 선택을 프로젝트별로 �
 test("T04-C | 최근 작업 20개만 새 작업 순서로 표시하고 오래된 요청도 기억한다", t => {
   const store = new SqliteStore(":memory:");
   t.after(() => store.close());
-  const first = sample();
+  const first = { ...sample(), status: "cancelled" } as const;
   store.save(first);
-  const tasks = Array.from({ length: 20 }, () => sample());
+  const tasks = Array.from({ length: 20 }, () => ({ ...sample(), status: "cancelled" } as const));
   for (const work of tasks) store.save(work);
   store.save(tasks.at(-1)!);
   assert.deepEqual(store.latest("project-a"), tasks.at(-1));
@@ -79,58 +88,78 @@ test("T04-C | 최근 작업 20개만 새 작업 순서로 표시하고 오래된
   assert.ok(store.hasRequest("project-a", first.requestId));
 });
 
-test("T04-C | 기존 사건의 수정·삭제와 종료 후 상태 변경, 호출 수 되돌리기를 거부한다", t => {
+test("T04-C | 기존 사건의 수정·삭제와 종료 후 상태 변경, 호출 수 되돌리기를 거부한다", async t => {
   const store = new SqliteStore(":memory:");
   t.after(() => store.close());
-  const work = sample();
-  work.turns.push({
-    provider: "codex", phase: "initial", round: 0, kind: "proposal", summary: "합성 초안",
-    answer: { type: "budget", eligible: 10, amount: 20_000_000 },
-  });
+  const work = active();
+  store.save(work);
+  const job = prepare(work)[0]!;
+  store.save(work);
+  store.arm(work);
+  store.checkStart(work, job.attemptId!, true);
+  accept(work, job, await mockAnswer(job, false, new AbortController().signal));
   store.save(work);
   store.save(work);
   assert.throws(() => store.save({ ...work, turns: [] }));
   const first = work.events[0]!;
+  const next = work.events.length + 1;
   for (const events of [
-    [], [{ ...first, summary: "변경" }], [first, event(work, 1)], [first, event(work, 3)],
-    [first, event(sample("project-b"), 2)],
+    [], [{ ...first, summary: "변경" }, ...work.events.slice(1)],
+    [...work.events, event(work, 1)], [...work.events, event(work, next + 1)],
+    [...work.events, event(sample("project-b"), next)],
+    [...work.events, { ...event(work, next), attemptId: randomUUID() }],
+    [...work.events, { ...work.events.at(-1)!, eventId: randomUUID(), seq: next }],
   ]) assert.throws(() => store.save({ ...work, events }));
+  assert.throws(() => store.save({ ...work, status: "stopping" }));
   assert.throws(() => store.save({ ...work, calls: 0 }));
   assert.throws(() => store.save({ ...work, calls: 7 }));
   assert.throws(() => store.save({ ...work, rounds: 3 }));
-  const stopped: RoomTask = { ...work, status: "cancelled", events: [first, event(work, 2)] };
+  const stopped = structuredClone(work);
+  stop(stopped, "시험 중단");
   store.save(stopped);
   assert.throws(() => store.save({ ...stopped, status: "completed" }));
   assert.deepEqual(store.latest("project-a"), stopped);
+});
+
+test("08-1 재검토 7 | 임의의 시스템 진행 문구를 실제 조율 상태로 저장하지 않는다", t => {
+  const store = new SqliteStore(":memory:");
+  t.after(() => store.close());
+  const work = active();
+  store.save(work);
+  assert.throws(() => store.save({ ...work, events: [...work.events, event(work, 2)] }), /작업 기록/);
+  assert.deepEqual(store.latest("project-a"), work);
 });
 
 test("T04-C | 후속 사건 저장이 실패하면 같은 트랜잭션의 상태 변경과 선행 사건도 취소한다", t => {
   const db = new DatabaseSync(":memory:");
   const store = new SqliteStore(db);
   t.after(() => store.close());
-  const a = sample();
+  const a = active();
   const b = sample("project-b");
   store.save(a);
   store.save(b);
-  const second = event(a, 2);
-  const invalid = { ...event(a, 3), eventId: b.events[0]!.eventId };
-  assert.throws(() => store.save({ ...a, status: "completed", calls: 2, events: [...a.events, second, invalid] }));
+  const paused = structuredClone(a);
+  pauseWork(paused, false);
+  const invalid = structuredClone(paused);
+  stop(invalid, "시험 취소");
+  Object.assign(invalid.events[2]!, { eventId: b.events[0]!.eventId });
+  assert.throws(() => store.save(invalid), /UNIQUE/);
   assert.equal(db.isTransaction, false);
   assert.deepEqual(store.latest("project-a"), a);
   assert.deepEqual(store.latest("project-b"), b);
   assert.equal(db.prepare("SELECT count(*) AS n FROM events").get()?.n, 2);
   assert.throws(() => db.prepare("INSERT INTO events VALUES (?, ?, ?)").run(randomUUID(), a.taskId, 1));
-  store.save({ ...a, events: [...a.events, second] });
+  store.save(paused);
   assert.equal(db.prepare("SELECT count(*) AS n FROM events").get()?.n, 3);
 });
 
-test("T04-C | v1 작업을 보존하며 v2로 이관하고 다시 열어도 선택과 이력이 유지된다", t => {
+test("T04-C | v1 작업을 보존하며 v3로 이관하고 다시 열어도 선택과 이력이 유지된다", t => {
   const a = sample();
   const b = sample("project-b");
   const db = versionOne(a, b);
   t.after(() => db.close());
   const store = new SqliteStore(db);
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 2);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
   assert.equal(db.prepare("SELECT count(*) AS n FROM events").get()?.n, 2);
   assert.deepEqual(store.latest("project-a"), a);
   assert.deepEqual(store.latest("project-b"), b);

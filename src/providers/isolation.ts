@@ -1,7 +1,8 @@
 import type { Provider } from "../core/contracts.ts";
+import { checkedVersions, fixedModels } from "./stream-contract.ts";
 
 // 사용자 인수와 병합하지 않는다. 검증한 CLI 버전과 고정 옵션은 함께 갱신한다.
-export const checkedVersions = Object.freeze({ codex: "0.180.0-alpha.5.1", claude: "2.1.356" });
+export { checkedVersions, fixedModels };
 
 // 다른 제품·복수 버전·경고문에 포함된 번호를 승인하지 않는다. 마지막 개행만 선택 사항이다.
 export function matchesCliVersion(provider: Provider, stdout: string): boolean {
@@ -9,11 +10,6 @@ export function matchesCliVersion(provider: Provider, stdout: string): boolean {
   const line = provider === "codex" ? "codex-cli " + checkedVersions.codex : checkedVersions.claude + " (Claude Code)";
   return stdout === line || stdout === line + "\n" || stdout === line + "\r\n";
 }
-
-export const fixedModels = Object.freeze({
-  codex: Object.freeze({ model: "gpt-6.3-astra", effort: "ultra" }),
-  claude: Object.freeze({ model: "claude-opus-5-6", effort: "medium" }),
-});
 
 const disabledFeatures = [
   "hooks", "apps", "plugins", "remote_plugin", "shell_tool", "shell_snapshot",
@@ -150,6 +146,10 @@ export function codexIsolationProblem(config: unknown, listing: string): string 
 // 2.1.356의 안전 모드에서도 내장 플러그인은 기본 활성 상태다.
 // 보호용 privacy, flag-gate, flag는 유지하고 입력·스킬·표시 확장만 세션에서 끈다.
 const claudeSession = JSON.stringify({
+  // 사용자·조직 설정을 쓰지 않는다. 세션의 계정 동기화와 비관리 훅도 명시적으로 차단한다.
+  syncClaudeAiPlugins: false,
+  syncClaudeAiSkills: false,
+  disableAllHooks: true,
   enabledPlugins: {
     "cc-plugin-agents-md@builtin": false,
     "cc-plugin-plugin-authoring@builtin": false,

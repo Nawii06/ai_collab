@@ -24,7 +24,7 @@ const totals = { eligible: 9, amount: 18_000_000 };
 const answer = JSON.stringify(totals);
 const block = { type: "text", text: "합성비공개 ui.render tool_use" };
 const assistant = { type: "assistant", message: { content: [block], stop_reason: "end_turn" }, ...meta(4) };
-const result = { type: "result", subtype: "success", is_error: false, result: answer, ...meta(5) };
+const result = { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: answer, ...meta(5) };
 const valid = [notice, init, rate, assistant, result];
 const privateFields = /합성비공개|00000000-0000-|ui_invalidate|ui\.render|session_id|uuid|prompts_screened|unhooked|instances|written_at|2032-02/;
 const lines = (rows: unknown[], newline = "\n") =>

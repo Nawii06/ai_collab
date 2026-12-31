@@ -12,7 +12,7 @@ import {
   codexSubscriptionOptions, matchesCliVersion,
 } from "../dist/providers/isolation.js";
 import { cliArgs } from "../dist/providers/process.js";
-import { CliStream } from "../dist/providers/stream.js";
+import { CliStream, verifyPluginCatalog } from "../dist/providers/stream.js";
 import { windowsUtc } from "../dist/providers/windows-utc.js";
 import { checkProfileLayout, isolatedEnv, loginEnv, stopTree, windowsAccountDriver, windowsDriver } from "../dist/providers/windows.js";
 import { parseAuth } from "../dist/providers/readiness.js";
@@ -189,18 +189,22 @@ async function test(root, systemRoot, executables, checkRefresh) {
       const base = ["--safe-mode", "--strict-mcp-config", "--setting-sources", ""];
       check(isDeepStrictEqual(claudeIsolation().slice(0, 4), base));
       // 새 빈 홈에서만 내장 기능 목록을 대조한다. 새 버전이나 미확인 항목은 통과시키지 않는다.
-      const off = ["agents-md", "plugin-authoring", "verbs"];
-      const keep = ["flag-gate", "flag", "privacy"];
-      for (const session of [base, claudeIsolation(), base]) {
-        const entries = JSON.parse(diagnostic([...session, "plugin", "list", "--json"]));
-        check(Array.isArray(entries) && entries.length === off.length + keep.length);
-        for (const key of [...off, ...keep]) {
-          const entry = entries.find(row => row.id === "cc-plugin-" + key + "@builtin");
-          check(entry?.enabled === (session === base || keep.includes(key)));
+      const settings = JSON.parse(claudeIsolation().at(-1));
+      check(settings.disableAllHooks === true && settings.syncClaudeAiPlugins === false &&
+        settings.syncClaudeAiSkills === false);
+      const fixed = ["--disable-slash-commands", "--no-session-persistence", ...flags, ...claudeIsolation()];
+      // 도구 목록 인수가 하위 명령을 삼키지 않도록 고정 격리 옵션을 목록 조회 바로 앞에 둔다.
+      check(diagnostic([...claudeIsolation(), "plugin", "list", "--help"]).includes("--json"));
+      for (const [session, expected] of [[base, "default"], [claudeIsolation(), "isolated"],
+        [fixed, "isolated"], [base, "default"]]) {
+        const text = diagnostic([...session, "plugin", "list", "--json"]);
+        if (!verifyPluginCatalog(text, expected)) {
+          console.error("claude 빈 홈 플러그인 구성 불일치 · 모델 실행 차단");
+          throw new CliFailure("denied");
         }
         await checkProfileLayout({ ...trust, workRoot: scratch }, "claude");
       }
-      console.log(provider, "빈 홈 내장 플러그인 6개 대조 · 입력·작성·표시 확장 차단, 보호 기능 유지 · 영구 변경 없음");
+      console.log(provider, "빈 홈 내장 기능 대조 · 기본 6개 → 격리 3개 → 모델 고정 인수 3개 → 기본 6개 활성 · 보호 기능 유지");
     }
     const supported = new Set(options.match(/--[a-zA-Z0-9-]+/g));
     for (const arg of args) {

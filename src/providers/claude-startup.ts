@@ -1,6 +1,6 @@
 import { CliFailure } from "./failure.ts";
 import type { RefreshIssue, WriteOrderDetail } from "./claude-subtype.ts";
-import { checkedVersions, fixedModels } from "./isolation.ts";
+import { checkedVersions, fixedModels } from "./stream-contract.ts";
 
 type Row = Record<string, unknown>;
 

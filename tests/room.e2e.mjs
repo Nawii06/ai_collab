@@ -1,14 +1,20 @@
 // 개발 전용 Electron 진입점. 실제 한글 입력기와 Windows의 시스템 배율은 별도 확인한다.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app } from "electron";
 import { createWindow } from "../dist/main/window.js";
 import { SqliteStore } from "../dist/storage/sqlite.js";
+import { TemporaryFiles } from "../dist/tools/workspace.js";
 import { runFlows } from "./flows.e2e.mjs";
+import { testLayout03 } from "./layout03.e2e.mjs";
+import { testHandoff } from "./handoff.e2e.mjs";
 import { runCollaboration } from "./collaboration.e2e.mjs";
+import { testTools } from "./tools05.e2e.mjs";
 
 app.enableSandbox();
 app.commandLine.appendSwitch("disable-background-networking");
@@ -16,12 +22,32 @@ app.commandLine.appendSwitch("dns-prefetch-disable");
 
 let stage = "모의 창 시작";
 let finished = false;
+let cleanupTools;
+function toolWorkspace() {
+  const root = realpathSync(tmpdir());
+  const dir = mkdtempSync(join(root, "ai-collab-ui-"));
+  const original = lstatSync(dir, { bigint: true });
+  cleanupTools = () => {
+    const target = realpathSync(dir);
+    const current = lstatSync(dir, { bigint: true });
+    assert.ok(target === dir && dirname(target) === root && /^ai-collab-ui-[a-z0-9]{6}$/i.test(basename(target)) &&
+      current.isDirectory() && !current.isSymbolicLink() && current.dev === original.dev && current.ino === original.ino);
+    rmSync(target, { recursive: true, maxRetries: 8, retryDelay: 200 });
+  };
+  return new TemporaryFiles(dir);
+}
 const deadline = setTimeout(() => finish(new Error("전체 시험 시간 초과")), 85_000);
 function finish(error) {
   if (finished) return;
   finished = true;
   clearTimeout(deadline);
   if (error) console.error("화면 시험 실패 ·", stage, error.message);
+  try {
+    cleanupTools?.();
+  } catch {
+    console.error("화면 시험의 합성 임시 폴더 정리 실패");
+    return app.exit(1);
+  }
   app.exit(error ? 1 : 0);
 }
 
@@ -30,7 +56,7 @@ async function capture(contents, name) {
   const directory = join(import.meta.dirname, "..", "artifacts");
   await mkdir(directory, { recursive: true });
   assert.ok((await lstat(directory)).isDirectory());
-  const file = join(directory, name);
+  const file = join(directory, "v12-05-" + name);
   const previous = await lstat(file).catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
@@ -90,7 +116,11 @@ function key(selector, value) {
 
 async function smoke() {
   await app.whenReady();
-  const win = createWindow(new SqliteStore(":memory:"));
+  const copies = [];
+  let files;
+  try { files = toolWorkspace(); }
+  catch { throw new Error("도구 시험용 임시 폴더 준비 실패"); }
+  const win = createWindow(new SqliteStore(":memory:"), text => copies.push(text), files);
   const web = win.webContents;
   let networkRequests = 0;
   web.session.webRequest.onBeforeSendHeaders((request, reply) => {
@@ -222,8 +252,19 @@ async function smoke() {
   assert.equal(await read(() => document.querySelectorAll("[role=separator]").length), 3);
   assert.ok(await read(async () => (await window.room.getSnapshot()).current === null));
   console.log("T03-A · 3열·탭·경계·합성 키 입력·웹 확대 125/150%와 복원 통과");
+  stage = "T03-A · 초기 비율과 개별 확대 복귀";
+  await testLayout03(win, waitFor);
   stage = "모의 작업 및 보안 검사";
   await runFlows(win, capture, runCollaboration);
+  stage = "T05 · 완료된 합성 예산 A에서 사본 승인과 모의 도구";
+  // 직전 위조 표시 시험의 화면 사본을 비우고 메인에 남은 상태에서 다시 시작한다.
+  const reloaded = once(web, "did-finish-load");
+  web.reload();
+  await reloaded;
+  await waitFor(() => !!document.querySelector("[data-testid=outcome]"));
+  await testTools(win);
+  stage = "T03 · 인계 작업과 명시적 복사";
+  await testHandoff(win, copies, capture);
   assert.equal(networkRequests, 0, "외부 요청 감지");
   console.log("T03-C · 렌더러 외부 전송 요청 0건");
 }

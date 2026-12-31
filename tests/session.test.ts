@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { approvedSharing } from "./sharing-fixture.ts";
 import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,8 +10,9 @@ import { MockProcess } from "../src/providers/mock-process.ts";
 
 function input(fields: Partial<CreateInput> = {}): CreateInput {
   return {
+    ...approvedSharing(fields),
     requestId: randomUUID(), request: "합성 예산 A를 검산해 주세요.", assignment: "auto",
-    workflow: "review", writer: "codex", scenario: "normal", ...fields,
+    workflow: "cross", writer: "codex", scenario: "normal", ...fields,
   };
 }
 
@@ -70,10 +72,10 @@ test("T03-A | 모의 두 실행기의 단계와 공동조율에서 합성 예산
     current?.providers.codex.status === "completed" && current.providers.claude.status === "running"));
   assert.deepEqual(work.events.map(e => e.kind), [
     "status", "status", "status", "evidence", "proposal", "evidence",
-    "status", "objection", "status", "proposal", "decision", "result",
+    "objection", "status", "proposal", "status", "evidence", "decision", "result",
   ]);
   assert.deepEqual(work.turns.map(t => [t.provider, t.phase]), [
-    ["codex", "initial"], ["claude", "initial"], ["claude", "challenge"], ["codex", "revision"],
+    ["codex", "initial"], ["claude", "initial"], ["codex", "revision"], ["claude", "recheck"],
   ]);
   assert.equal(work.calls, 4);
   assert.equal(work.rounds, 1);
@@ -86,7 +88,7 @@ test("T03-A | 모의 두 실행기의 단계와 공동조율에서 합성 예산
     assert.equal(event.taskId, work.taskId);
     assert.equal(event.at, new Date(event.at).toISOString());
     if (event.source === "codex" || event.source === "claude") {
-      assert.equal(event.attemptId, work.providers[event.source].attemptId);
+      assert.equal(work.attempts.find(a => a.attemptId === event.attemptId)?.provider, event.source);
     }
   });
   assert.deepEqual(updates.map(s => s.revision), updates.map((_, i) => i + 1));
@@ -95,7 +97,7 @@ test("T03-A | 모의 두 실행기의 단계와 공동조율에서 합성 예산
 test("T03-A | 직접 지정 시 두 창의 역할을 교체하고 진행 방식별로 다른 모의 순서를 표시한다", async t => {
   const { room } = setup(t);
   const orders = new Set<string>();
-  for (const workflow of ["parallel", "debate", "review"] as const) {
+  for (const workflow of ["parallel", "consensus", "cross"] as const) {
     room.create(input({ assignment: "manual", writer: "claude", workflow }));
     const work = await until(room, "completed");
     assert.equal(work.task.writer, "claude");
@@ -112,7 +114,8 @@ test("T03-B | 같은 요청을 한 번만 수락하고 대기 중이거나 종�
   const request = input();
   const start = room.create(request);
   const work = start.current!;
-  assert.deepEqual(room.create(request), start);
+  const receipt = { taskId: work.taskId, requestId: request.requestId, duplicate: true, mode: "mock" };
+  assert.deepEqual(room.create(request), { ...start, receipt });
   assert.equal(updates.length, 1);
   assert.throws(() => room.create(input()));
   assert.throws(() => room.pause({ ...work, attemptId: randomUUID() }));
@@ -126,7 +129,7 @@ test("T03-B | 같은 요청을 한 번만 수락하고 대기 중이거나 종�
   assert.throws(() => room.cancel(done));
   assert.throws(() => room.retry(done));
   const next = room.create(input());
-  assert.deepEqual(room.create(request), next);
+  assert.deepEqual(room.create(request), { ...next, receipt });
   assert.throws(() => room.cancel(done));
 });
 
@@ -147,12 +150,19 @@ test("T03-B | 취소한 작업의 지연 응답이 새 작업이나 승인 대�
   });
   const first = room.create(input()).current!;
   await started;
-  const cancelled = room.cancel(first).current!;
+  const stopping = room.cancel(first).current!;
+  assert.equal(stopping.status, "stopping");
+  assert.throws(() => room.create(input()));
+  assert.throws(() => room.resume(first));
+  release();
+  const cancelled = await until(room, "cancelled");
+  assert.equal(cancelled.calls, 2);
+  assert.ok(cancelled.attempts.every(a => a.status === "interrupted"));
+  assert.equal(cancelled.turns.length, 0);
   assert.equal(cancelled.status, "cancelled");
   assert.ok(cancelled.events.some(e => e.kind === "evidence"));
   assert.equal(cancelled.result, undefined);
   const next = room.create(input({ scenario: "approval" }));
-  release();
   await delay(20);
   assert.deepEqual(room.snapshot(), next);
   assert.throws(() => room.resolve({ ...first, approved: true }));
@@ -174,16 +184,19 @@ test("T03-B | 실패한 검토자만 새 시도로 재실행하고 초안과 오
   assert.equal(retried.error, undefined);
   assert.throws(() => room.cancel(failed));
   const done = await until(room, "completed");
-  assert.deepEqual(done.providers.claude, { ...failed.providers.claude, stage: "수정 완료" });
+  assert.equal(done.providers.claude.stage, "수정 완료");
+  assert.equal(done.providers.codex.stage, "재검토 완료");
+  assert.deepEqual(done.attempts.slice(0, 2), failed.attempts);
   assert.deepEqual(done.turns[0], failed.turns[0]);
   assert.deepEqual(done.events.slice(0, failed.events.length), failed.events);
   assert.deepEqual(calls.mock.calls.map(c => [c.arguments[0].provider, JSON.parse(c.arguments[0].input).phase]), [
     ["claude", "initial"], ["codex", "initial"], ["codex", "initial"],
-    ["codex", "challenge"], ["claude", "revision"],
+    ["claude", "revision"], ["codex", "recheck"],
   ]);
   assert.equal(done.calls, 5);
   assert.equal(done.events.find(e => e.kind === "error")!.attemptId, failed.providers.codex.attemptId);
-  assert.equal(done.events.find(e => e.kind === "objection")!.attemptId, done.providers.codex.attemptId);
+  assert.equal(done.events.find(e => e.kind === "objection")!.source, "system");
+  assert.equal(done.turns.at(-1)?.attemptId, done.providers.codex.attemptId);
 });
 
 test("T03-B | 인증 필요는 승인 대상이 아니며 거절·중복 승인으로 모의 요청이 실행되지 않는다", async t => {

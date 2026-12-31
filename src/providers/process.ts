@@ -1,26 +1,20 @@
-import type { Mode, Provider } from "../core/contracts.ts";
+import type { RunnerMode, Provider } from "../core/contracts.ts";
 import { classifyCodexStderr } from "./codex-stderr.ts";
 import { CleanupFailure, CliFailure } from "./failure.ts";
 import { readAuth, type AuthReading } from "./readiness.ts";
 import { CliStream } from "./stream.ts";
+import { limits, type Command, type Output } from "./stream-contract.ts";
 import { windowsUtc } from "./windows-utc.ts";
 import { claudeIsolation, claudeModelOptions, codexIsolation, codexModelOptions } from "./isolation.ts";
 
-export type Command = Readonly<{
-  provider: Provider;
-  purpose: "auth" | "model";
-  executable: string;
-  args: readonly string[];
-  input: string;
-}>;
-export type Output = (channel: "stdout" | "stderr", chunk: Uint8Array) => void;
+export { limits, type Command, type Output };
 export type ProcessEvents = Readonly<{
   interrupt(error: CliFailure): void;
   closed(exitCode: number | null): void;
 }>;
 
 export interface ProcessDriver {
-  readonly mode: Mode;
+  readonly mode: RunnerMode;
   // 모의 시험에서도 실연동 중단 규칙을 적용할 수 있다. live에서는 항상 적용한다.
   readonly strictModelOutput?: boolean;
   // 병렬 요청도 함께 멈출 수 있도록 원문 없이 첫 위험을 즉시 알린다.
@@ -44,7 +38,6 @@ export function cliArgs(provider: Provider, purpose: Command["purpose"]): readon
       "--disable-slash-commands", "--no-session-persistence", ...claudeModelOptions()];
 }
 
-export const limits = Object.freeze({ timeoutMs: 120_000, bytes: 4 * 1024 * 1024 });
 export type Limits = Readonly<{ timeoutMs: number; bytes: number }>;
 type Response = ({ purpose: "auth" } & AuthReading) | { purpose: "model"; text: string };
 

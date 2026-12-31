@@ -21,7 +21,8 @@ test("T01-B | 예산 B에서는 인원과 단가를 다시 계산한다", async 
   const work = await runDemo(budgetB);
   assert.equal(work.status, "completed");
   assert.deepEqual(work.result, { eligible: 5, amount: 1_500_000, reduction: 600_000 });
-  assert.match(formatDemo(work), /7명.*2,100,000원[\s\S]*취소 2명[\s\S]*5명.*1,500,000원/);
+  assert.match(formatDemo(work), /초안 지급 대상 5명.*1,500,000원[\s\S]*신청 7명.*취소 2명.*5명.*1,500,000원/);
+  assert.doesNotMatch(formatDemo(work), /고의 오류|오류 원인|초안 대비/);
 });
 
 test("T01-B | 작업별로 두 실행기의 시도를 구분하고 사건 순번을 부여한다", async () => {
@@ -34,11 +35,17 @@ test("T01-B | 작업별로 두 실행기의 시도를 구분하고 사건 순번
     assert.deepEqual(events.map(e => e.seq), [1, 2]);
     assert.equal(new Set(events.map(e => e.eventId)).size, 2);
     for (const event of events) {
+      assert.equal(event.projectId, work.task.projectId);
       assert.equal(event.taskId, work.task.taskId);
+      assert.equal(event.revision, work.task.revision);
+      assert.equal(event.inputVersion, work.task.inputVersion);
+      assert.equal(event.stepId, work.steps[event.source]);
+      assert.equal(event.origin, "synthetic");
+      assert.equal(event.sourceSeq, 1);
       assert.equal(new Date(event.at).toISOString(), event.at);
       assert.ok(event.source === "codex" || event.source === "claude");
       assert.equal(event.attemptId, work.attempts[event.source]);
-      assert.equal(event.kind, event.source === "codex" ? "proposal" : "objection");
+      assert.equal(event.kind, event.source === "codex" ? "proposal" : work === a ? "objection" : "evidence");
       attempts.add(event.attemptId);
     }
   }
@@ -48,11 +55,23 @@ test("T01-B | 작업별로 두 실행기의 시도를 구분하고 사건 순번
 test("T01-B | 전원 취소 시 0원, 취소가 없으면 고의 오류를 표시하지 않는다", async () => {
   const all = await runDemo({ ...budgetB, cancelled: 7 });
   assert.deepEqual(all.result, { eligible: 0, amount: 0, reduction: 2_100_000 });
+  assert.doesNotMatch(formatDemo(all), /고의 오류|오류 원인/);
   const none = await runDemo({ ...budgetB, cancelled: 0 });
   assert.deepEqual(none.result, { eligible: 7, amount: 2_100_000, reduction: 0 });
   assert.match(formatDemo(none), /초안과 금액 동일/);
   assert.doesNotMatch(formatDemo(none), /고의 오류|오류 원인/);
   assert.equal(none.events.find(e => e.source === "claude")?.kind, "evidence");
+});
+
+test("T01-B | 합성 A의 한 필드만 바뀌어도 정상 초안과 독립 검산을 출력한다", async () => {
+  for (const input of [{ ...budgetA, applicants: 9 }, { ...budgetA, unitPrice: 1 },
+    { ...budgetA, cancelled: 2 }, { applicants: 0, cancelled: 0, unitPrice: 1 }]) {
+    const work = await runDemo(input);
+    assert.equal(work.status, "completed");
+    assert.deepEqual(work.result, verifyBudget(input));
+    assert.doesNotMatch(formatDemo(work), /고의 오류|오류 원인|초안 대비/);
+    assert.equal(work.events.find(e => e.source === "claude")?.kind, "evidence");
+  }
 });
 
 for (const [label, input, reason] of invalidBudgets) {

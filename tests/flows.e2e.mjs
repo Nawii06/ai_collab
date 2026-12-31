@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { clickConsent } from "./consent.e2e.mjs";
+import { MockProcess } from "../dist/providers/mock-process.js";
 import { setTimeout as delay } from "node:timers/promises";
 
 export async function runFlows(win, capture, runCollaboration) {
@@ -6,6 +8,8 @@ export async function runFlows(win, capture, runCollaboration) {
   const read = (fn, ...args) => web.executeJavaScript("(" + fn + ")(..." + JSON.stringify(args) + ")");
   const current = () => read(async () => (await window.room.getSnapshot()).current);
   const click = async id => {
+    if (id === "run") return clickConsent(web, id);
+    if (id === "approve") return clickConsent(web, id, true);
     assert.ok(await read(id => {
       const button = document.querySelector("[data-testid=" + id + "]");
       if (!button || button.disabled || !button.checkVisibility()) return false;
@@ -24,6 +28,20 @@ export async function runFlows(win, capture, runCollaboration) {
   const status = name => wait(name, async expected =>
     (await window.room.getSnapshot()).current?.status === expected &&
     document.querySelector(".state ." + expected) !== null, name);
+  async function pointOf(selector) {
+    const point = await read(selector => {
+      const button = document.querySelector(selector);
+      const box = button.getBoundingClientRect();
+      const x = Math.round(box.left + box.width / 2);
+      const y = Math.round(box.top + box.height / 2);
+      return button.contains(document.elementFromPoint(x, y)) && !button.disabled ? { x, y } : null;
+    }, selector);
+    assert.ok(point, selector + " 버튼 가림");
+    return point;
+  }
+  function nativeClick(point, clickCount) {
+    for (const type of ["mouseDown", "mouseUp"]) web.sendInputEvent({ ...point, type, button: "left", clickCount });
+  }
   async function reset(scenario) {
     await click("new");
     await wait("요청 입력", () => !!document.querySelector("#scenario"));
@@ -34,23 +52,36 @@ export async function runFlows(win, capture, runCollaboration) {
     }, scenario);
   }
 
-  const center = await read(() => {
-    const box = document.querySelector("[data-testid=run]").getBoundingClientRect();
-    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
-  });
+  const before = await read(async () => (await window.room.getSnapshot()).revision);
+  await read(() => document.querySelector("[data-testid=run]").click());
+  await delay(100);
+  assert.equal(await read(async () => (await window.room.getSnapshot()).revision), before, "기본 업무 지시 합성 클릭 차단");
+  const center = await pointOf("[data-testid=run]");
   for (const clickCount of [1, 2]) {
-    web.sendInputEvent({ ...center, type: "mouseDown", button: "left", clickCount });
-    web.sendInputEvent({ ...center, type: "mouseUp", button: "left", clickCount });
+    nativeClick(center, clickCount);
     await delay(65);
   }
   await status("running");
   const work = await current();
-  await click("pause");
+  const pausePoint = await pointOf("[data-testid=pause]");
+  nativeClick(pausePoint, 1);
   await status("paused");
   const paused = await current();
+  nativeClick(pausePoint, 2);
+  await delay(100);
+  assert.equal((await current()).status, "paused", "BUG-078 정지 직후 연속 클릭으로 재개");
+  await read(() => document.querySelector("[data-testid=pause]").focus());
+  for (const type of ["keyDown", "char", "keyUp"]) {
+    web.sendInputEvent({ type, keyCode: "Enter", modifiers: ["isautorepeat"] });
+  }
+  await delay(100);
+  assert.equal((await current()).status, "paused", "BUG-078 반복 Enter로 재개");
+  assert.ok(await read(() => ["codex", "claude"].every(p =>
+    document.querySelector("[data-panel=" + p + "] .agent-content h3")?.innerText === "일시정지")));
+  assert.ok(await read(() => document.querySelector("[data-testid=recovery]")?.innerText.includes("자격을 다시 확인")));
   await delay(1100);
   assert.deepEqual(await current(), paused, "일시정지 중 상태 변경");
-  await click("pause");
+  await clickConsent(web, "pause", true);
   await status("completed");
   const completed = await current();
   assert.equal(completed.taskId, work.taskId);
@@ -60,6 +91,10 @@ export async function runFlows(win, capture, runCollaboration) {
   assert.ok(await read(() => ["request", "coordination"].every(id => {
     const text = document.querySelector("[data-panel=" + id + "]").innerText;
     return text.includes("9명") && text.includes("18,000,000원");
+  })));
+  assert.ok(await read(() => ["codex", "claude"].every(id => {
+    const panel = document.querySelector("[data-panel=" + id + "]");
+    return panel.querySelector(".evidence") && panel.innerText.includes("9명") && panel.innerText.includes("18,000,000원");
   })));
   if (capture) await capture(web, "room-result.png");
   win.setContentSize(680, 760);
@@ -73,11 +108,20 @@ export async function runFlows(win, capture, runCollaboration) {
   assert.deepEqual(await current(), completed);
   await read(() => [...document.querySelectorAll("nav button")].find(b => b.innerText === "기록").click());
   await wait("중복 실행 방지", () => document.querySelectorAll("dialog[open] details").length === 1);
+  const completedCounts = await read(() => document.querySelector("dialog details p").textContent);
   await read(() => document.querySelector("dialog button").click());
   await wait("기록 닫기", () => !document.querySelector("dialog"));
   console.log("T03-A · 두 모의 응답 및 9명·18,000,000원 검산 통과");
 
-  await reset("normal");
+  const freshPoint = await pointOf(".action .primary");
+  nativeClick(freshPoint, 1);
+  await wait("새 작업", () => !!document.querySelector("#scenario"));
+  assert.ok(await read(({ x, y }) => document.querySelector("[data-testid=run]").contains(document.elementFromPoint(x, y)),
+    freshPoint), "새 작업 자리에 실행 버튼 표시");
+  nativeClick(freshPoint, 2);
+  await delay(150);
+  assert.equal((await current()).taskId, completed.taskId, "BUG-078 새 작업 직후 연속 클릭으로 접수");
+  console.log("BUG-078 · 정지→재개 및 새 작업→실행 연속 클릭, 반복 Enter 차단");
   await read(() => {
     const role = document.querySelector("#assignment");
     role.value = "claude";
@@ -85,6 +129,10 @@ export async function runFlows(win, capture, runCollaboration) {
     document.querySelector("textarea").dispatchEvent(new KeyboardEvent("keydown",
       { key: "Enter", bubbles: true, cancelable: true, keyCode: 13 }));
   });
+  await delay(100);
+  assert.deepEqual(await current(), completed, "직접 역할 지정 후 합성 Enter로 접수됨");
+  await read(() => document.querySelector("#request").focus());
+  for (const type of ["keyDown", "keyUp"]) web.sendInputEvent({ type, keyCode: "Enter" });
   await status("running");
   assert.equal((await current()).task.writer, "claude");
   assert.ok(await read(() => {
@@ -105,19 +153,53 @@ export async function runFlows(win, capture, runCollaboration) {
   await status("failed");
   const failed = await current();
   assert.equal(failed.providers.codex.status, "failed");
-  await click("retry");
+  assert.ok(await read(() => ["request", "coordination"].every(id =>
+    document.querySelector("[data-panel=" + id + "]").innerText.includes("최종 검증은 미완료"))));
+  await clickConsent(web, "retry", true);
   await status("completed");
   const retried = await current();
   assert.equal(retried.taskId, failed.taskId);
   assert.notEqual(retried.attemptId, failed.attemptId);
   assert.notEqual(retried.providers.codex.attemptId, failed.providers.codex.attemptId);
-  assert.equal(retried.providers.claude.attemptId, failed.providers.claude.attemptId);
+  assert.equal(retried.turns[0].attemptId, failed.providers.claude.attemptId);
+  assert.equal(retried.attempts.filter(a => a.provider === "claude" && a.phase === "initial").length, 1);
 
   await reset("auth");
   await click("run");
   await status("failed");
   assert.ok(await read(() => document.body.innerText.includes("인증이 필요") &&
     !document.querySelector("[data-testid=approve], input[type=password]")));
+  const unstarted = await current();
+  assert.equal(unstarted.calls, 0);
+  assert.ok(await read(() => ["codex", "claude"].every(p =>
+    !document.querySelector("[data-panel=" + p + "] .agent-content .meta").innerText.includes("시도 "))),
+    "시작 전 중단에 시도 식별자 표시");
+  assert.ok(await read(p => document.querySelector("[data-panel=" + p + "] .agent-content h3")?.innerText ===
+    "시작 전 중단", unstarted.task.writer));
+  for (const [phase, label] of [["revision", "수정 실패"], ["recheck", "재검토 실패"]]) {
+    await reset("normal");
+    const original = MockProcess.prototype.run;
+    try {
+      MockProcess.prototype.run = async function(...args) {
+        if (JSON.parse(args[0].input).phase === phase) return 1;
+        return original.apply(this, args);
+      };
+      await click("run");
+      await status("failed");
+      const work = await current();
+      const last = work.attempts.at(-1);
+      assert.equal(last.phase, phase);
+      assert.equal(work.providers[last.provider].stage, label);
+      assert.equal(work.events.at(-1).summary, work.error);
+      assert.ok(await read((p, text) =>
+        document.querySelector("[data-panel=" + p + "] .agent-content h3")?.innerText === text &&
+        ["request", "coordination", p].every(panel =>
+          document.querySelector("[data-panel=" + panel + "]").innerText.includes(text)), last.provider, label));
+    } finally {
+      MockProcess.prototype.run = original;
+    }
+  }
+  console.log("08-1 · 일시정지·미실행·수정 실패·재검토 실패의 작업·공급자·화면 일치");
   for (const approve of [false, true]) {
     await reset("approval");
     await click("run");
@@ -152,11 +234,56 @@ export async function runFlows(win, capture, runCollaboration) {
   const html = '<img id="unsafe" src="invalid" onerror="window.unexpected=true"><script>window.unexpected=true</script>';
   const output = snapshot.current.events.find(event => event.kind === "proposal");
   output.summary = html;
+  // 화면 사본에서만 동시 구간 증거를 제거한다. 검산 결과와 병렬 입증은 독립적으로 표시한다.
+  delete snapshot.current.automation.overlapMs;
   snapshot.revision = (await read(() => window.room.getSnapshot())).revision + 1;
   web.mainFrame.send("room:event", snapshot);
   await wait("출력 격리", text => document.querySelector(".feed").textContent.includes(text), html);
   assert.ok(await read(() => !document.querySelector("#unsafe") && !window.unexpected &&
     !document.querySelector(".feed script, .agent-content script")));
+  assert.ok(await read(() => document.querySelector(".outcome").innerText.includes("18,000,000원") &&
+    ["parallel-result", "overlap"].every(id =>
+      document.querySelector("[data-testid=" + id + "]")?.innerText.includes("동시 실행 미확인"))));
+  // 구형 미결 기록을 표시할 때 승인·재개 경로가 남지 않아야 한다.
+  for (const kind of ["승인 누락", "시각 표본 누락"]) {
+    const old = structuredClone(paused);
+    old.task.request = "구형 모의 업무 · " + kind;
+    if (kind === "승인 누락") delete old.grant;
+    else {
+      delete old.grant.issuedTick;
+      delete old.grant.clockVersion;
+    }
+    snapshot.current = old;
+    snapshot.revision++;
+    web.mainFrame.send("room:event", snapshot);
+    await wait("구형 작업 취소만 허용 · " + kind, request => !!document.querySelector(".state .paused") &&
+      document.querySelector(".request .request-text")?.textContent === request &&
+      document.querySelector(".request").innerText.includes("이전 형식") &&
+      document.querySelector("[data-testid=pause]").disabled && !document.querySelector("[data-testid=stop]").disabled &&
+      !document.querySelector("#approval,[data-testid=retry],[data-testid=recovery]"), old.task.request);
+  }
+  console.log("08-1 · 동시 실행 미확인과 검산 완료 독립 표시, 구형 미결 기록 재개 차단 통과");
   assert.equal(opened, 0);
   console.log("T03-C · 격리·권한 제한·잘못된 요청 거부·새 창 차단·HTML 문자 표시 통과");
+  await interruptedHistory(web, read, wait, paused);
+  assert.match(completedCounts, /예약 포함 시도 4건 · 실행 확인 4건/, "BUG-088 완료 작업 · " + completedCounts);
+  console.log("BUG-088 · 예약·실행 확인 건수 분리, 실행기 진입 전 중단 건수 0건");
+}
+
+// 예약 직후 중단된 작업은 예산을 소비해도 대역 실행 확인 건수는 0이다. 렌더러 사본만 교체한다.
+async function interruptedHistory(web, read, wait, work) {
+  const view = await read(() => window.room.getSnapshot());
+  const task = structuredClone(work);
+  task.calls = 2;
+  task.attempts = ["codex", "claude"].map(provider => ({ provider, attemptId: task.providers[provider].attemptId,
+    status: "interrupted", phase: "initial", stepId: "initial-" + provider, revision: task.revision, round: 0,
+    role: task.task.writer === provider ? "writer" : "reviewer" }));
+  view.history = [task];
+  view.confirmed = { [task.taskId]: [] };
+  view.revision += 10;
+  web.mainFrame.send("room:event", view);
+  await read(() => document.querySelector("[data-testid=history]").click());
+  await wait("중단된 예약 이력", () => document.querySelectorAll("dialog details").length === 1);
+  const note = await read(() => document.querySelector("dialog details p").textContent);
+  assert.match(note, /예약 포함 시도 2건 · 실행 확인 0건/, "BUG-088 " + note);
 }

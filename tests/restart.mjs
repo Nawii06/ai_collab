@@ -10,8 +10,8 @@ const root = realpathSync(tmpdir());
 const dir = mkdtempSync(join(root, "ai-collab-restart-"));
 const script = join(import.meta.dirname, "restart.e2e.mjs");
 
-async function open(phase) {
-  const proc = launch([script, dir, phase], ["ignore", "pipe", "inherit"]);
+async function open(phase, prior) {
+  const proc = launch([script, dir, phase, prior ?? "start"], ["ignore", "pipe", "inherit"]);
   const timer = setTimeout(() => proc.kill(), 30_000);
   let output = "";
   let interrupted = false;
@@ -26,10 +26,15 @@ async function open(phase) {
   });
   try {
     const [code] = await once(proc, "close");
+    if (prior) {
+      const proof = output.match(/^REPLAY_CHECK:.*$/gm) ?? [];
+      assert.deepEqual(proof, ["REPLAY_CHECK:" + prior + ":0:0"], phase + " 복구 구간 계측 누락");
+    }
     if (phase === "verify") {
       assert.equal(code, 0);
       assert.ok(output.includes("T04-C PASS"));
     } else {
+      if (phase === "reserved") assert.ok(output.includes("T05-B PASS"));
       assert.ok(interrupted, phase + " 중단 지점에 이르지 못했습니다.");
       assert.notEqual(code, 0);
     }
@@ -39,9 +44,18 @@ async function open(phase) {
 }
 
 try {
-  await open("running");
-  await open("approval");
-  await open("verify");
+  const points = [
+    "hold-locked", "recover-hold", "idle-marks", "expired-wait", "cancel-exception", "batch-cost",
+    "torn-run", "torn-slot", "abort-null", "locked-copy",
+    "response-write", "lost-cleanup", "recover-run", "window-close", "clock-answer", "bad-answer",
+    "close-pause", "close-cancel", "close-risk", "both-clock", "recover-clock", "driver-risk",
+    "multi", "late", "clock", "ignore", "review", "fence-cancel", "fence-risk", "cancel", "risk",
+    "copy", "reserved", "manual", "running", "approval",
+  ];
+  assert.equal(points.length, 36);
+  assert.equal(new Set(points).size, points.length);
+  for (const [i, phase] of [...points, "verify"].entries()) await open(phase, points[i - 1]);
+  console.log("08-1 강제 종료 기존 30곳 + 추가 6곳 PASS · 36곳 복구 중 대역 요청·실행기 진입 각 0건");
 } finally {
   const target = realpathSync(dir);
   assert.equal(target, dir);

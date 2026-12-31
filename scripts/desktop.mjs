@@ -11,6 +11,7 @@ if (!existsSync(executable)) {
 }
 const test = process.argv[2] === "test";
 const args = [resolve(root, test ? "tests/room.e2e.mjs" : "dist/main/index.js")];
+if (!test && process.argv[2] === "--local-smoke") args.push("--local-smoke");
 if (test && process.argv.includes("--capture")) args.push("--capture");
 const scale = process.argv.find(arg => arg === "--scale=1.25" || arg === "--scale=1.5");
 if (test && scale) {

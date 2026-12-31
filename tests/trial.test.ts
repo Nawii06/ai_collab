@@ -359,7 +359,7 @@ test("T02-B | BUG-014 CLI 전용 오류와 중복 키에서 두 대역을 중단
     const driver = new MockProcess(command => {
       if (command.purpose === "auth") return simulate(command);
       if (command.provider === "codex") return { ...simulate(command), waitMs: 500 };
-      return output(raw + "\n" + JSON.stringify({ type: "result", subtype: "success", is_error: false,
+      return output(raw + "\n" + JSON.stringify({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn",
         result: '{"eligible":9,"amount":18000000}' }) + "\n");
     }, { strictModelOutput: true });
     const report = await runMockTrial(driver, ready);
@@ -411,7 +411,7 @@ test("T02-B | BUG-014 초기화 전 미등록 사건은 구조와 무관하게 �
 
 test("T02-B | BUG-014 초기화 누락·중복과 미등록 화면 사건 뒤의 정상 결과를 교환하지 않는다", async () => {
   const init = { type: "system", subtype: "init" };
-  const valid = { type: "result", subtype: "success", is_error: false, result: '{"eligible":9,"amount":18000000}' };
+  const valid = { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: '{"eligible":9,"amount":18000000}' };
   for (const [rows, origin] of [
     [[valid], "missing_init"],
     [[init, init, valid], "repeated_init"],
@@ -589,8 +589,8 @@ test("T02-B | 기본 안내·임의 옵션·검증 없는 실연동 선택에서
   const info = await checkLive([]);
   assert.equal(info.exitCode, 0);
   assert.match(info.text, /실연동 보류.*0건/);
-  assert.match(info.text, /최대 4건/);
-  for (const args of [["--live"], ["--live", "--yes"], ["--force"], ["--live", "합성 입력"]]) {
+  assert.match(info.text, /일반 빌드.*잠금을 해제할 수 없습니다/);
+  for (const args of [["--live"], ["--check-host"], ["--live", "--yes"], ["--force"], ["--live", "합성 입력"]]) {
     const result = await checkLive(args);
     assert.equal(result.exitCode, 1);
     assert.match(result.text, /보류.*모델 요청 시도 0건/);
@@ -614,9 +614,9 @@ test("T02-B | 자동 시험에서는 합성 설치 설정이 있어도 대화형
       profiles: { codex: "C:\\Profile-A", claude: "C:\\Profile-B" },
     },
   };
-  const result = await checkLive(["--live"], setup);
+  const result = Reflect.apply(checkLive, undefined, [["--live"], setup]);
   assert.equal(result.exitCode, 1);
-  assert.match(result.text, /대화형 로컬 터미널/);
+  assert.match(result.text, /잠금을 해제할 수 없습니다/);
   assert.equal(inspect.mock.callCount(), 0);
   assert.equal(spawn.mock.callCount(), 0);
 });

@@ -1,25 +1,32 @@
-import type { ApprovalInput, CreateInput, DecisionInput, FormatInput, Project, Snapshot, TaskRef } from "../core/room.ts";
+import type { ApprovalInput, ContinueInput, CreateInput, DecisionInput, FormatInput, Project, Snapshot, TaskRef } from "../core/room.ts";
+import type { ManualAction, ManualCopy, ManualStart } from "../core/manual.ts";
+import { isManualAction, isManualCopy, isManualStart } from "./manual.ts";
+import { validSharing } from "../core/collaboration.ts";
 
 export const commands = [
   "room:createTask", "room:pauseTask", "room:resumeTask", "room:cancelTask",
   "room:retryTask", "room:resolveApproval", "room:choose", "room:changeFormat", "room:selectProject", "room:getSnapshot",
+  "room:prepareHandoff", "room:updateHandoff", "room:importReply", "room:copyHandoff",
 ] as const;
 
 type Actions = {
   create(input: CreateInput): Snapshot;
   pause(ref: TaskRef): Snapshot;
-  resume(ref: TaskRef): Snapshot;
+  resume(ref: ContinueInput): Snapshot;
   cancel(ref: TaskRef): Snapshot;
-  retry(ref: TaskRef): Snapshot;
+  retry(ref: ContinueInput): Snapshot;
   resolve(input: ApprovalInput): Snapshot;
   choose(input: DecisionInput): Snapshot;
   changeFormat(input: FormatInput): Snapshot;
   selectProject(projectId: Project): Snapshot;
   snapshot(): Snapshot;
+  prepareHandoff(input: ManualStart): Snapshot;
+  updateHandoff(input: ManualAction): Snapshot;
+  copyHandoff(input: ManualCopy): Snapshot;
 };
 type Frame = { readonly url: string; readonly parent: unknown; readonly detached: boolean };
-type Owner = { readonly mainFrame: Frame; getURL(): string; isDestroyed(): boolean };
-type Source = { readonly sender: Owner; readonly senderFrame: Frame | null };
+export type Owner = { readonly mainFrame: Frame; getURL(): string; isDestroyed(): boolean };
+export type Source = { readonly sender: Owner; readonly senderFrame: Frame | null };
 
 export function isRoomPage(owner: Owner, page: string): boolean {
   if (owner.isDestroyed()) return false;
@@ -39,7 +46,7 @@ export function allowResource(page: string, resource: {
   }
 }
 
-function shape(value: unknown, keys: string[]): value is Record<string, unknown> {
+export function shape(value: unknown, keys: string[]): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype &&
     Reflect.ownKeys(value).length === keys.length && keys.every(key => {
       const field = Object.getOwnPropertyDescriptor(value, key);
@@ -47,25 +54,31 @@ function shape(value: unknown, keys: string[]): value is Record<string, unknown>
     });
 }
 
-function uuid(value: unknown): value is string {
+export function uuid(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value);
 }
 
 export function creation(value: unknown): value is CreateInput {
   const keys = ["requestId", "request", "assignment", "writer", "workflow", "scenario"];
   if (typeof value !== "object" || value === null) return false;
-  for (const key of ["subject", "projectId"]) if (Object.hasOwn(value, key)) keys.push(key);
+  for (const key of ["subject", "projectId", "maxRounds", "sharing"]) if (Object.hasOwn(value, key)) keys.push(key);
   return shape(value, keys) &&
-    (!Object.hasOwn(value, "subject") || value.subject === "budget" || value.subject === "notice" || value.subject === "uncertain") &&
+    (!Object.hasOwn(value, "maxRounds") || value.maxRounds === 1 || value.maxRounds === 2) &&
+    (!Object.hasOwn(value, "subject") || value.subject === "budget" || value.subject === "budgetB" ||
+     value.subject === "notice" || value.subject === "uncertain") &&
     (!Object.hasOwn(value, "projectId") || project(value.projectId)) &&
     uuid(value.requestId) && typeof value.request === "string" && value.request.length <= 2000 &&
     value.request.trim() !== "" && !value.request.includes("\0") &&
     (value.assignment === "auto" || value.assignment === "manual") &&
     (value.writer === "codex" || value.writer === "claude") &&
-    (value.workflow === "parallel" || value.workflow === "review" || value.workflow === "debate") &&
-    (value.scenario === "normal" || value.scenario === "failure" ||
+    (value.workflow === "parallel" || value.workflow === "cross" || value.workflow === "consensus") &&
+    (value.workflow === "parallel" ? !Object.hasOwn(value, "sharing") : Object.hasOwn(value, "sharing") &&
+      validSharing(value.sharing, (value.subject ?? "budget") as NonNullable<CreateInput["subject"]>)) &&
+    !((value.subject === "budgetB" || value.subject === "notice" || value.subject === "uncertain") &&
+      (value.scenario === "wrong" || value.scenario === "conflict")) &&
+    (value.scenario === "normal" || value.scenario === "failure" || value.scenario === "expired" ||
      value.scenario === "auth" || value.scenario === "approval" ||
-     value.scenario === "permission" || value.scenario === "conflict");
+     value.scenario === "permission" || value.scenario === "conflict" || value.scenario === "wrong");
 }
 
 export function project(id: unknown): id is Project {
@@ -86,6 +99,11 @@ function reference(value: unknown): value is TaskRef {
   return shape(value, ["taskId", "attemptId"]) && uuid(value.taskId) && uuid(value.attemptId);
 }
 
+function continuation(value: unknown): value is ContinueInput {
+  return reference(value) || (shape(value, ["taskId", "attemptId", "reapproval"]) &&
+    uuid(value.taskId) && uuid(value.attemptId) && uuid(value.reapproval));
+}
+
 function approval(value: unknown): value is ApprovalInput {
   return shape(value, ["taskId", "attemptId", "approved"]) &&
     uuid(value.taskId) && uuid(value.attemptId) && typeof value.approved === "boolean";
@@ -101,17 +119,21 @@ export function dispatchRoom(
   if (channel === "room:getSnapshot" && args.length === 0) return room.snapshot();
   const [input] = args;
   if (args.length === 1) {
+    if (channel === "room:prepareHandoff" && isManualStart(input)) return room.prepareHandoff(input);
+    if (channel === "room:updateHandoff" && isManualAction(input) && input.action !== "paste") return room.updateHandoff(input);
+    if (channel === "room:importReply" && isManualAction(input) && input.action === "paste") return room.updateHandoff(input);
+    if (channel === "room:copyHandoff" && isManualCopy(input)) return room.copyHandoff(input);
     if (channel === "room:createTask" && creation(input)) return room.create(input);
     if (channel === "room:resolveApproval" && approval(input)) return room.resolve(input);
     if (channel === "room:choose" && choice(input)) return room.choose(input);
     if (channel === "room:changeFormat" && format(input)) return room.changeFormat(input);
     if (channel === "room:selectProject" && project(input)) return room.selectProject(input);
+    if (channel === "room:resumeTask" && continuation(input)) return room.resume(input);
+    if (channel === "room:retryTask" && continuation(input)) return room.retry(input);
     if (reference(input)) {
       switch (channel) {
         case "room:pauseTask": return room.pause(input);
-        case "room:resumeTask": return room.resume(input);
         case "room:cancelTask": return room.cancel(input);
-        case "room:retryTask": return room.retry(input);
       }
     }
   }

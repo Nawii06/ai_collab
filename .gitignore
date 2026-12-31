@@ -4,6 +4,7 @@ dist/
 build/
 out/
 release/
+!scripts/release/
 coverage/
 *.tsbuildinfo
 *.exe

@@ -8,7 +8,7 @@ import { CliStream } from "../src/providers/stream.ts";
 const init = { type: "system", subtype: "init" };
 const rate = { type: "rate_limit_event", rate_limit_info: { status: "allowed" } };
 const answer = { type: "assistant", message: { content: [{ type: "text", text: "합성비공개" }] } };
-const result = { type: "result", is_error: false, result: "합성비공개" };
+const result = { type: "result", is_error: false, stop_reason: "end_turn", result: "합성비공개" };
 const encode = (row: unknown) => Buffer.from(JSON.stringify(row) + "\r\n");
 
 test("T02-B | BUG-014 초기 시스템 안내는 검증한 표지와 첫 줄 단서만 남기고 즉시 거부한다", () => {
@@ -373,16 +373,15 @@ test("T02-B | BUG-014 진단 복제 시 임의 필드와 불가능한 조합을 
   assert.equal(new CliFailure("billing", undefined, "event_subtype", undefined, valid).claudeDetail, undefined);
 });
 
-test("T02-B | BUG-014 정상 사건과 일반 모의 경로의 허용 범위는 그대로 둔다", () => {
+test("T02-B | BUG-014 정상 사건을 유지하고 일반 모의 경로도 미확인 상태와 불완전한 결과를 거부한다", () => {
   const strict = new CliStream("claude", true);
   for (const row of [init, { ...rate, subtype: null }, { ...answer, subtype: null }, { ...result, subtype: "success" }]) {
     strict.write(encode(row));
   }
   assert.equal(strict.finish(0), result.result);
-  const relaxed = new CliStream("claude");
-  relaxed.write(encode({ type: "system", subtype: "status" }));
-  relaxed.write(encode(result));
-  assert.equal(relaxed.finish(0), result.result);
+  for (const row of [{ type: "system", subtype: "status" }, result]) {
+    assert.throws(() => new CliStream("claude").write(encode(row)), { code: "unexpected", origin: "event_subtype" });
+  }
 });
 
 test("T02-B | BUG-014 네 사건·직전 단계·개행 조합에서 UTF-8 분할 위치와 무관하게 같은 지점에 중단한다", () => {

@@ -26,6 +26,7 @@ export function readBudget(input: unknown): BudgetInput {
   const applicants = integer(input.applicants, "신청 인원");
   const cancelled = integer(input.cancelled, "취소 인원");
   const unitPrice = integer(input.unitPrice, "단가");
+  if (unitPrice === 0) throw new RangeError("단가는 양의 정수여야 합니다.");
   if (cancelled > applicants) {
     throw new RangeError("취소 인원이 신청 인원보다 많습니다.");
   }
@@ -44,4 +45,11 @@ export function verifyBudget(input: BudgetInput): BudgetResult {
 
 export function won(amount: number): string {
   return `${amount.toLocaleString("ko-KR")}원`;
+}
+
+export const sampleA: BudgetInput = Object.freeze({ applicants: 10, cancelled: 1, unitPrice: 2_000_000 });
+
+export function isSampleA(input: BudgetInput): boolean {
+  return input.applicants === sampleA.applicants && input.cancelled === sampleA.cancelled &&
+    input.unitPrice === sampleA.unitPrice;
 }
