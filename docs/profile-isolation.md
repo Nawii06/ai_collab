@@ -28,6 +28,22 @@
 - 전용 홈에 `plugins`가 있으면 빈 폴더라도 상태 조회를 차단한다. 정상 응답이 와도 검사 시점에 전용 홈에 차단 경로가 생겼거나 임시 플러그인 경로가 링크이거나 비어 있지 않으면 결과를 폐기한다. 실행 중 생겼다가 검사 전에 사라진 파일까지 검출하는 방식은 아니다.
 - 빈 홈의 내장 기능 목록은 진단에만 사용한다. 모델 응답의 초기 도구·MCP·플러그인·에이전트·스킬 목록에 항목이 하나라도 있으면 여전히 중단한다. 보호용 내장 기능도 예외로 허용하지 않는다. 화면에는 제공자와 분류만 표시한다.
 
+### BUG-016 · 초기 플러그인 목록과 도구 사용 보고
+
+20:13 시험에서는 첫 갱신 직후 초기화의 플러그인 배열에 항목이 있었다. 당시의 고정 진단은 여기까지다. 이름·경로·활성 표시·원문을 보관하지 않아 그 항목을 지금 식별할 수 없다. 다음 세 관측을 따로 판단한다.
+
+| 관측 | 알 수 있는 내용 | 판단의 한계 |
+|---|---|---|
+| `plugin list --json` | 해당 조회에서의 식별자와 활성 표시. 빈 홈 설치본에서는 내장도 `scope=user`로 표시 | 실제 요청에서 어느 항목이 로드됐는지 확인할 수 없다. |
+| `system/init.plugins` | [CLI 설명](https://code.claude.com/docs/en/headless#fail-ci-when-a-plugin-or-mcp-server-doesnt-load)과 [SDK 형식](https://code.claude.com/docs/en/agent-sdk/typescript#sdksystemmessage)은 로드된 항목에 이름과 경로를 제공한다. | 이름 일치는 출처 인증이 아니다. 공개 형식에 없는 `enabled: false`는 비활성 표시로만 분류한다. |
+| 도구 요청·결과·사용량 | 요청과 권한 거부, [결과 보고](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusermessage), [검색](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)·[가져오기](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool)의 양수 사용량 보고를 구분한다. | 결과에 오류나 진행 중 상태가 포함될 수 있다. 어느 플러그인이 실행했는지, 작업이 성공했는지 또는 비용이 청구됐는지를 추정하지 않는다. |
+
+**원인 후보와 대응**　[내장 기능](https://code.claude.com/docs/en/plugins/mods/overview#mods-built-into-claude-code)은 안전 모드나 사용자 훅 차단 후에도 남을 수 있다. 반면 [계정 동기화 조건](https://code.claude.com/docs/en/plugins/loading#sign-in-requirements-for-terminal-sync)상 기존 안전 모드와 사용자 설정 출처 제외는 동기화를 이미 제한한다. 빈 홈에서도 활성인 보호용 내장 항목이 우선 조사 대상이다. 이들 항목이 실제 초기화에 포함됐다고 확정할 수 없다. 임시 경로 검사는 디스크 상태만 본다.
+
+[고정 세션 인수](../src/providers/isolation.ts)에 [플러그인](https://code.claude.com/docs/en/settings-reference#syncclaudeaiplugins)과 [스킬](https://code.claude.com/docs/en/settings-reference#syncclaudeaiskills)의 계정 동기화 해제 및 [사용자 훅 차단](https://code.claude.com/docs/en/settings-reference#disableallhooks)을 명시했다. 개인 프로필·관리 정책·보호용 내장 3종은 변경하지 않는다. 비로그인 목록만으로 로그인 후 동기화 차단 효과를 실증할 수 없다.
+
+실연동 호스트는 서명된 설치본과 매번 새 빈 홈에서 기본, 세션 격리, 모델·강도·도구 고정 인수를 함께 적용한 격리, 기본 복귀 순으로 각각 6개 항목의 구성을 대조한다. 활성 항목 수는 6→3→3→6이다. 순서와 무관하게 각 식별자·범위·활성 상태를 대조한다. 목록 불일치나 중복 키가 있으면 요청을 시작하지 않는다. 이 조회에는 모델 명령과 프롬프트가 없다. [응답 검사기](../src/providers/stream.ts)는 이 결과와 무관하게 비어 있지 않은 초기화 목록을 거부한다. 보호 기능을 꺼야만 통과하는 환경에서는 실연동을 보류한다.
+
 ### 보관 위치 확인과 원본 복구
 
 프로젝트 루트의 PowerShell에서 아래 명령으로 위치를 확인한다. [보관 도우미](../scripts/claude-plugin-record.ps1)는 경로를 인수로 받지 않는다. 전용 폴더 아래 고정 경로와 대상 한 건의 이름 형식·크기·시각·소유자·접근 권한·링크 여부를 검사한다.

@@ -4,6 +4,261 @@
 
 ## 미출시 앱
 
+### 2026-12-31 · 08-1 무전송 개발 기준선 정리
+
+- `PROGRESS.md`와 `ISSUES.md`의 설치 검증표 링크 6곳을 06단계 인수 기준에 연결하고 `README.md`의 예제 기록 링크를 참조 검사 소스로 바꿨다. 로컬 파일의 이름과 기존 결과는 남겼다.
+- `reference/OpenAI.md`의 줄 끝 공백 14쌍을 Markdown 줄바꿈 기호로 바꿨다. Git 검사에서 찾은 `reference/GapAudit.md`의 중복 CR 140곳을 정리했다. 본문과 143개 줄의 순서는 유지했다. `tests/restart.e2e.mjs`에서 T04-C 기본 4곳과 전체 36곳의 관계를 출력한다. 시험 조건과 판정은 유지했다.
+- 구현·시험과 문서·참조 자료를 두 묶음으로 선별했다. 두 묶음을 함께 적용한 사본에서 전체 시험과 복구를 확인했다. 이전 상태를 비교할 때는 별도 작업 사본에서 문서 변경과 구현 변경을 역순으로 검토한다. 원본 개정안, 기존 실행 자료, 새 형식 DB를 덮어쓰지 않는다.
+
+### 2026-12-31 · 08-1 복구 계측과 통합 보완 BUG-078~088
+
+[이슈와 우선순위](ISSUES.md) 및 [재현·검증 기록](PROGRESS.md)을 갱신했다. 이번 작업은 소스 13개, 시험 15개, 문서 4개에 한정했다. 종전 미커밋 변경·기존 시험 기록·설치 후보를 보존했다.
+
+- `src/preload/index.cts`, `src/renderer/{app.tsx,presentation.ts}`에서 연속 클릭과 키 반복을 차단하고 예약 포함 시도·실행 확인 수를 분리했다.
+- `src/providers/{mock-process,stream}.ts`에서 잘못된 응답 직후의 공통 위험과 취소 뒤의 종료 미확정을 독립적으로 처리한다.
+- `src/core/{collaboration,room,room-state}.ts`, `src/main/session.ts`, `src/storage/{ledger,sqlite}.ts`에서 공통 철회 사유의 별도 보존과 재반영, 실행 고정·진입·확정 대조, 재승인 대기 표본 및 정지 시점 검사를 추가했다. 실행 직전에도 양쪽 상태를 확인한다.
+- `src/main/tools.ts`, `src/tools/files.ts`에서 원본 확인 후 사본을 생성하기 직전에 권한과 기한을 다시 확인한다.
+- `tests/{clocks08,dispatch08,fence08,interlock08,ipc,storage,store04,store08,timeline08,tools05,wait08}.test.ts`에서 시도 증거를 반영하고 오류를 주입했다. `tests/wait08.test.ts`는 새 파일이다. `tests/{flows.e2e,restart.e2e,restart,restore06}.mjs`에 배율별 입력·이력, 복구 전 구간 직접 계측, 강제 종료 6곳과 파일 DB 잠금 검사를 반영했다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 실행 수 해석과 미반영 철회 기록의 보호 방법을 남겼다. 의존성과 빌드 설정은 변경하지 않았다.
+
+**복원 방법**　앱을 종료한 뒤 원본 DB와 동반 파일을 함께 보존한다. v4의 새 실행 증거·대기 표본과 DB 옆 `.risk-hold`를 삭제하거나 이전 DB만 덮어쓰지 않는다. 별도 작업 사본에서 이번 변경 구간만 되돌리고 앞선 사용자 편집은 유지한다. 이전 빌드 검증에는 이전 형식의 별도 합성 DB를 사용한다. 새 원장을 이전 빌드에서 실행하거나 과거 승인을 재사용하지 않는다. 현재 빌드로 복구할 때는 잠금 해제 후 철회 반영과 미확정 동결을 확인하고 형 검사·전체 시험·빌드·재기동 시험을 다시 수행한다.
+
+### 2026-12-31 · 08-1 독립 인수 후속 보완 11건
+
+[BUG-067~077](ISSUES.md)과 [수정 전후 검증](PROGRESS.md)을 반영했다. 이번 편집 범위는 소스 13개, 시험 11개, 문서 4개다. 기존 미커밋 변경과 과거 시험 기록을 유지했다.
+
+- `src/preload/index.cts`, `src/renderer/{app,ManualPanels,Panels}.tsx`에서 같은 세션의 재개·재시도, 인계 재개와 답변 반입을 해당 작업의 직접 입력에 연결했다. 실제 시도 없는 상태의 식별자를 숨겼다.
+- `src/providers/mock-process.ts`에서 취소 확인, 후발 공통 위험과 미확정 종료를 분리했다. 최초 오류와 후발 철회를 함께 보존한다.
+- `src/storage/sqlite.ts`에서 v4의 실행 원장과 시도별 표식을 대조한다. 양쪽 프로젝트의 동결과 요약 원장을 검증한다. 기존 실행 원장의 이관과 미결 실행의 동결은 한 트랜잭션으로 처리한다.
+- `src/core/{collaboration,room-state,room}.ts`, `src/main/session.ts`, `src/storage/ledger.ts`에서 자격 판정·응답·최종 결과의 공통 시계와 승인 누적 시간을 검사한다. 새 승인 형식은 최초 단조 시각과 정지·복구·재승인 시점의 누적 표본을 요구한다.
+- `src/main/tools.ts`, `src/storage/copies.ts`에서 사본 미리보기 이후 관측한 시각을 대조한다. 소비·의도와 쓰기 시작은 먼저 커밋하고, 최종 검증과 로컬 배타 생성 동안에만 별도 쓰기 잠금을 유지한다. 결과 기록은 파일 내용 대조 후 별도로 남긴다.
+- `tests/{clocks08,dispatch08}.test.ts`를 추가했다. `tests/{ipc,interlock08,tools05,evidence08}.test.ts`, `tests/{flows,handoff,restart}.e2e.mjs`, `tests/{copies05,restart}.mjs`에 오류 주입, 구형 자료와 현행 표본 누락 구분, Windows 경쟁 쓰기, 강제 종료 4곳과 복구 구간 직접 계측을 추가했다. 시험용 Chromium 캐시는 프로세스마다 분리하고 SQLite는 유지한다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에서 재개 방식·보완 내역·검증 근거와 남은 인수 조건을 갱신했다.
+
+**되돌리기**　앱을 종료하고 현재 DB와 관련 파일·사본을 별도 보존한다. 이번 변경 전 작업 사본을 기준으로 위 파일의 해당 변경만 선별해 되돌린다. 변경 전부터 미커밋인 파일이 있어 저장소 전체를 초기화하지 않는다. 구형 앱이 새 시간 필드나 실행 표식을 이해하지 못하므로 변경 전 DB의 별도 사본으로만 확인한다. 현행 DB의 원장·동결을 삭제하거나 미확정 작업을 재실행하지 않는다. 형 검사·무전송 시험·일반 빌드 잠금과 복구 시험을 다시 확인한다. 기존 설치 후보와 VM은 변경하지 않았다.
+
+### 2026-12-31 · 08-1 독립 인수 후속 보완 8건
+
+[BUG-059~066](ISSUES.md)과 [회귀 기록](PROGRESS.md)에 해당하는 변경 범위는 소스 14개, 시험 11개, 문서 4개다. 기존 미커밋 작업을 유지하고 시험 파일 3개를 추가했다.
+
+- `src/preload/index.cts`, `src/renderer/app.tsx`, `src/renderer/ManualPanels.tsx`에서 기본 설정의 최초 지시를 포함한 신뢰 입력과 수동 인계의 개별 확인을 검증한다.
+- `src/providers/{stream,room-mock,mock-process}.ts`, `src/main/session.ts`에서 응답 본문과 제어 사건을 구분하고 최초 오류 보존, 정리 중 확인한 위험의 전파, 응답 저장 장애와 확정 시각 이상을 처리한다.
+- `src/core/{room,room-state,collaboration}.ts`, `src/storage/{sqlite,ledger}.ts`에서 실행 시작과 종료의 기록, 공통 철회 대상과 보조 명세, 최초 승인부터 누적한 시간, 제공자별 상태와 실패 단계를 대조한다. v4에서 첫 실행·중단 시 필요한 표와 색인을 해당 트랜잭션에서 만든다.
+- `src/main/tools.ts`, `src/storage/copies.ts`에서 사본을 쓰기 직전 전체 동결과 원장·시각·대상을 재검증한다.
+- 신규 `tests/{interlock08,group08,timeline08}.test.ts`에서 복합 오류·철회 명세·누적 시간과 표시를 다룬다. `tests/{ipc,evidence08,tools05}.test.ts`에서 입력·최초 승인 시각·사본 검증을 강화했다.
+- `tests/{collaboration,flows,handoff,restart}.e2e.mjs`, `tests/restart.mjs`에서 화면 조작과 26개 강제 종료 지점을 검증한다. 기존 중단 처리 중 종료 시험은 이미 확정한 답을 유지하면서 종료를 확인하지 못한 시도를 동결하도록 강화했다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 사용 절차·수정 전후·시험 결과·복구 경계를 기록했다. 의존성, 일반 빌드 설정, 설치 후보, VM과 보안 설정은 변경하지 않았다.
+
+**되돌리기**　앱을 닫고 원본 DB와 백업을 보존한다. `run_fence`, `stop_manifest`, 중단·정리 원장 및 새 시각 증거를 해석하지 못하는 이전 빌드로 해당 DB를 열지 않는다. 미확정 실행과 사본을 먼저 대조하고 호환성은 별도 시험용 사본에서만 확인한다. 이번 편집분만 작업 전 사본과 비교해 소스·시험·문서를 함께 복원한다. 미커밋 사용자 변경이나 원장 행을 삭제하지 않는다.
+
+### 2026-12-31 · 08-1 최종 인수 후속 보완 8건
+
+[BUG-051~058](ISSUES.md)의 합성 재현과 [회귀 결과](PROGRESS.md)를 반영했다. 기존 미커밋 작업 위에서 소스 18개, 시험 18개, 문서 4개를 다뤘다. 이번에 새로 만든 파일은 `tests/closure08.test.ts`와 `tests/consent.e2e.mjs`다.
+
+- `src/preload/index.cts`, `src/renderer/{app,Review,ManualPanels,Settings,ToolsPanel}.tsx`에서 역할·승인·권한 변경과 현재 입력을 연결하고, 종료 미확정 시 실행과 도구 접근을 제한한다. 정상 자동 진행에 추가 승인을 넣지 않았다.
+- `src/main/session.ts`, `src/core/room.ts`, `src/storage/sqlite.ts`에서 자격 철회와 시각 역전을 두 프로젝트에 일괄 처리한다. 기존 v4 DB에서 최초 필요 시 종료 미확정 보조 원장을 만들고 직전 사건과 최초 위험을 확인한다.
+- `src/main/tools.ts`, `src/storage/copies.ts`에서 승인 소비·시각·대상과 작업 소유권을 파일 쓰기 직전에 재확인한다. `src/core/{room-state,collaboration}.ts`, `src/storage/ledger.ts`에서 병렬 실행·승인 기한·응답 시각과 공급자별 표시 상태를 대조한다.
+- `src/providers/{failure,mock-process,room-mock,stream}.ts`에서 합성 사건의 예약·공급자·순서를 확인하고 최초 오류, 한도 경고와 소진, 초과 비용 가능성을 구분한다. 오류를 복사할 때도 정해진 분류만 보존한다.
+- `tests/{closure08,collaboration,compound08,evidence08,fence08,ipc,recovery,resume08,signals08,store08,tools05}.test.ts`에 대역·SQLite 경계 검증을 추가하고 기존 대역 입력과 중단 기대값을 새 계약에 맞췄다. `tests/{collaboration,consent,flows,handoff,restart,tools05}.e2e.mjs`, `tests/restart.mjs`에서 Windows 승인·재시작 경로를 검증한다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 사용법·실패 재현·회귀 결과·재개 조건을 기록했다. 이전 BUG-013~016, 기존 설치 후보·VM·호스트 보안 설정과 빌드 의존성은 그대로 두었다.
+
+**되돌리기**　앱을 닫고 DB와 백업을 보존한다. 미반영 중단·종료 미확정 원장이나 시각 증거가 있는 DB는 해당 계약을 모르는 이전 빌드에 직접 열지 않는다. 원장과 파일을 먼저 대조하고 미확정 항목이 없는 별도 검증용 사본에서만 호환성을 확인한다. 코드·시험·문서는 이번 편집분만 변경 전 작업 사본과 대조해 함께 복원한다. 기존 미커밋 작업과 원장 행은 삭제하지 않는다.
+
+### 2026-12-31 · 08-1 추가 인수 보완 8건
+
+[BUG-043~050](ISSUES.md)과 [수정 전후 대조](PROGRESS.md)를 반영했다. 변경 범위는 기존 미커밋 작업 위의 소스 12개, 시험 10개, 문서 4개다.
+
+- `src/core/room.ts`, `src/preload/index.cts`, `src/renderer/app.tsx`에서 재승인 필요 여부와 내부 확인값을 분리했다. 현재 재개·재시도 버튼의 신뢰된 입력 처리 중 해당 작업·시도 한 건만 허용한다. 최초 지시 후 정상 흐름은 그대로다.
+- `src/main/session.ts`, `src/storage/sqlite.ts`에서 복구 전 시계 역전을 검사하고 미결 프로젝트의 철회 의도를 함께 저장한다. 본 기록도 일괄 갱신한다. 저장 장애 후 실행은 잠그고 후속 철회만 처리한다. 행 변경 건수와 트랜잭션 마지막 대조를 추가했다.
+- `src/core/{collaboration,room-state}.ts`, `src/storage/ledger.ts`에서 기한 안의 최초 실행 증거, 최신 확정 시도, 재구성 가능한 공동조율 문구와 등록된 중단 사유를 확인한다.
+- `src/providers/{stream,mock-process,room-mock}.ts`에서 오류 전용 사건에 예약 번호를 대조한다. `src/main/tools.ts`에서 사본 쓰기 전 반환 시각 누락을 거절한다.
+- `tests/{atomic08,fence08}.test.ts`를 추가했다. `tests/{ipc,compound08,signals08,evidence08,storage,tools05}.test.ts`의 합성 입력과 주입 시험을 보완했다. `tests/{restart,restart.e2e}.mjs`에서 사본 전이 시각을 그대로 반환하고 Electron 종료 지점 다섯 곳을 추가했다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 사용법·재현·결과·인수 경계를 기록했다. 기존 실연동 기록과 설치 후보, 의존성, 빌드 설정, VM·호스트 보안은 변경하지 않았다.
+
+**되돌리기**　앱을 닫고 현 작업 트리와 SQLite 본체·동반 파일을 보존한다. 이번 26개 파일의 변경분만 작업 전 로컬 이력과 대조한다. 이전 사용자 변경이 섞여 있으므로 저장소 전체를 되돌리지 않는다. 추가한 두 시험은 이번에 만든 파일임을 확인하고 제외한다. DB 스키마 버전은 v4를 유지했다. 미반영 중단 행과 과거 승인을 삭제하거나 실행 권한으로 복원하지 않는다. 이전 코드 확인은 분리된 합성 DB에서만 진행하고 형 검사·회귀·일반 빌드 잠금과 복구 시험을 다시 실행한다.
+
+### 2026-12-31 · 08-1 최종 인수 검토 지적 6건과 추가 개선 4건
+
+기존 07:10 기록 이후의 무전송 보완이다. [BUG-033~042](ISSUES.md)와 [전후 시험 기록](PROGRESS.md)에 대응한다.
+
+- `src/core/{contracts,room,room-state,collaboration}.ts`에서 요청 버전별 역할 권한, 만료·재승인 사건, 최초 실행 구간, 중간 사건을 다시 계산하는 규칙을 추가했다.
+- `src/main/{session,ipc,tools}.ts`에서 작업별 생명주기와 프로젝트별 철회 처리를 연결했다. 방향별 허용 시간은 시스템 시각과 단조 시계로 판정한다. 재개·재시도만 새 확인값을 받을 수 있으며 창의 확인값은 DB에 저장하지 않는다. 사본을 쓰기 직전에 승인과 시각을 다시 확인한다.
+- `src/providers/{mock-process,room-mock,pair-policy,stream}.ts`에서 대역이 수신한 제어 사건을 종료 코드보다 먼저 확인한다. 최초 위험과 정리 결과를 구분하고 정상 종료 후 응답을 다시 대조한다.
+- `src/storage/{sqlite,ledger,copies}.ts`에서 중단 의도 선기록, 저장 실패 후 복원, 이관·격리 ID 중복 처리, 병렬 실행 구간과 공동조율 사건의 교차검사, 사본 시간 순서를 적용했다. v4의 기존 데이터를 유지하며 첫 중단 때 보조 테이블 `stop_fences`를 추가한다. 중단을 본 원장에 반영할 때 같은 트랜잭션에서 해당 보조 행을 지운다.
+- `src/renderer/{app,Panels}.tsx`에서 3열 4영역과 정상 경로를 유지하고 복구 후 범위 재승인, 이관 기록과 병렬 입증 상태를 표시한다.
+- `tests/{resume08,compound08,evidence08}.test.ts`를 추가했다. `tests/{auto04,store04,store08,recovery,tools05}.test.ts`에서 재승인·복합 중단·증거 및 사본 검사를 강화했다. `tests/{restart,restart.e2e,restore06}.mjs`에서 저장 오류 직후 실제 프로세스 종료와 이전 승인 거부를 확인한다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 사용법, 수정 전후 결과, 미확인 사항과 재개 조건을 기록했다. 종전 실연동 기록과 설치 후보, VM, 잠금 파일, 빌드 설정은 변경하지 않았다.
+
+**되돌리기**　앱을 종료하고 현재 DB·백업과 미반영 중단 기록을 함께 보존한다. 이전 실행 파일에 새 DB를 연결하지 않는다. 별도 개발 사본에서 이번 변경만 선별해 되돌리고, 수정 전 합성 시험 DB를 사용해 형 검사·일반 빌드·회귀를 다시 수행한다. 이전부터 있던 미커밋 파일을 일괄 복원하거나 보조 원장을 임의로 삭제하지 않는다. 쓰기 결과가 불분명한 사본은 대조 전 다시 만들지 않는다.
+
+### 2026-12-31 · 08-1 정밀 검토 10개 항목 반영
+
+- `src/core/{contracts,room,collaboration,room-state}.ts`, `src/main/{ipc,session}.ts`에서 작업과 요청 버전별로 두 발신 방향의 동의·필드·기한을 고정한다. 재개·승인·재시도·결정 직전 양쪽 자격을 재판정한다. 승인 범위가 없는 구형 작업은 재개할 수 없다. 중단 의도와 최초 위험을 보존한다.
+- `src/providers/{mock-process,room-mock,stream}.ts`에서 08-1 메모리 대역의 수신 중 위험을 양쪽에 즉시 알린다. 정리 실패·비정상 종료와 최초 위험을 구분한다. 두 대역이 실제 실행된 구간의 겹침만 기록한다.
+- `src/storage/{ledger,sqlite,copies}.ts`, `src/core/tools.ts`, `src/main/tools.ts`에서 중복 요청의 최초 ID를 조회하고 SQLite v4의 중단·최종 판정·사본을 소유 작업과 대조한다. 새 사본은 승인 시점의 사건과 대상 경로의 해시를 사용한다.
+- `src/renderer/{app,Panels,Review}.tsx`, `src/renderer/style.css`에 양방향 승인, 기한, 요청문의 로컬 저장, 중복 접수, 구형 재개 제한, 동시 실행 증거와 검산 결과를 표시한다. 기존 30/34/36 배치를 유지한다.
+- 새 시험은 `tests/{safeguards08,signals08}.test.ts`, 공용 합성 승인 입력은 `tests/sharing-fixture.ts`에 있다. 기존 `tests/{auto04,autonomy08,collaboration,ipc,mock03,recovery,session,session-manual,storage,store04,store08,tools05}.test.ts`, `tests/{collaboration,flows,restart}.e2e.mjs`, `tests/{copies05,restart,restore06}.mjs`의 합성 입력과 검증을 갱신했다. `README.md`, `PROGRESS.md`, `ISSUES.md`에 사용법과 검증 범위를 기록했다.
+- **되돌리기**　앱을 닫고 현재 DB와 사본은 별도 보존한다. 이번 변경만 이전 작업 트리 사본과 파일별로 대조해 역적용하고 로컬 빌드와 회귀 시험을 다시 수행한다. 이전 앱에는 함께 보관한 변경 전 DB의 독립 사본만 사용한다. 신규 승인·중단 필드 삭제 또는 과거 승인 승계는 금지한다. 기존 미커밋 변경, 설치 후보, VM, 의존성과 보안 설정은 유지한다.
+
+### 2026-12-31 · 08-1 모의 자동 협업
+
+- `src/core/{room,room-state,collaboration}.ts`, `src/main/{session,ipc}.ts`, `src/providers/room-mock.ts`에서 작업 시작 전후 양쪽의 합성 자격과 역할·시도·공유 범위를 대조한다. 독립 실행, 승인된 발췌 전달, 반영과 재검토, 검산, 중단과 정리 확인을 연결했다. 자격 위험을 주입하는 세션 메서드는 IPC로 노출하지 않는다.
+- `src/providers/{mock-policy,mock-protocol,mock-records,pair-policy}.ts`와 `src/qualification/{memory,policy,protocol,records}.ts`에서 07-2와 08-1의 순수 판정·메모리 대역을 공유한다. 예산과 공지의 항목은 구분하고 제공사별 사건 순서와 성공 종료를 함께 검사한다. `package.json`의 진단 읽기 범위와 `scripts/local-build.mjs`, `scripts/release/package.mjs`의 향후 빌드 허용 목록만 맞췄다. 의존성·잠금 파일·기존 설치 매체 변경은 없다.
+- `src/storage/ledger.ts`에서 v4 스키마를 유지하고 신규 작업의 시도 순서, 공유 승인, 반영 근거, 중단 사유와 결과를 복원 시 검증한다. `src/renderer/{app.tsx,Panels.tsx,presentation.ts,style.css}`에서 전달 범위·동시 실행·양방향 근거·독립 검산과 자격 중단 상태를 표시한다.
+- `tests/{autonomy08,pair-policy08,store08,offline07}.test.ts`, `tests/{collaboration,restart}.e2e.mjs` 및 README·진행 대장·이슈의 해당 항목을 추가하거나 보완했다. 기존 01~07 작업과 시험 이력을 보존했다.
+- **되돌리기**　앱을 닫고 새 형식의 작업 DB와 변경분을 먼저 별도 보존한다. 08-1 이전 작업 사본을 기준으로 위 파일의 이번 수정만 분리해 07-2의 독립 구현·기존 빌드 목록을 함께 복원한다. 이전 코드로 확인할 때는 08-1 이전 DB의 사본이나 새 임시 DB를 사용한다. 새 기록에서 자동 표식·근거만 지워 과거 기록으로 바꾸지 않는다. 일반 빌드와 잠금·복구 시험을 다시 진행한다. VM이나 계정 변경은 필요 없다.
+
+### 2026-12-31 · 07-2 구독 자격과 무전송 단독 대역
+
+- `src/qualification/`에 합성 자격·승인 판정, 공급사별 사건 계약, 메모리 대역, 중단·정리·검산과 청구 대조, 조회 없는 진단을 추가했다. 기존 일반 빌드의 진입점·허용 목록·실연동 잠금과 BUG-013~016 처리기를 유지했다.
+- `package.json`에 `check:qualification`을 추가했다. `tests/offline07.test.ts`, `policy07.test.ts`, `protocol07.test.ts`, `trial07.test.ts`에서 합성 관측, 미채택 경로 거절 및 일반 앱과의 분리를 검증했다. README·진행 대장·이슈에 사용법과 한계를 기록했다. 의존성·DB·설치 후보 변경은 없다.
+- 복구할 때는 이번에 추가한 연구 폴더와 네 시험 파일만 별도 보관하고 npm 진단 항목과 그 앞의 구분 쉼표, 관련 안내만 되돌린다. 기존 미커밋 파일 전체를 덮어쓰지 않는다. 시험 이력은 남기고 일반 빌드·시험·잠금 진단을 다시 확인한다. VM·계정·프로필 조작이나 DB 이관은 필요 없다.
+
+### 2026-12-30 · 06 Clean01의 복구 지점 생성 및 가상 디스크 부팅
+
+- 23:52 KST에 사용자가 확인한 Clean01의 오프라인 선택지 부재와 설치 시험 재개 조건을 진행 대장·이슈·검증표에 반영했다. 이번 확인에서는 VM이나 앱 설정을 변경하지 않았다. 기록을 되돌릴 때는 23:52 추가분만 구분한다.
+
+- 23:48 KST에 사용자 확인으로 Windows 초기 설정의 네트워크 화면 도달을 기록했다. 장치 상태만 조회했다. 이 확인 기록만 되돌리려면 진행 대장·이슈·검증표의 23:48 내용과 이 항목만 구분한다. 부팅 복구 기록과 VM 상태를 유지한다.
+
+- `AI-Collab-T06-010-Clean01`을 일시정지하고 `T06-Clean01-BeforeDiskBoot-20261230` 스냅샷을 만들어 검증했다. 새 변경분은 `artifacts/t06-offline/AI-Collab-T06-010-Clean01/Snapshots/`의 차등 디스크에 기록한다. 이 폴더에는 메모리와 펌웨어 상태도 있으므로 외부로 공유하지 않는다. 스냅샷은 원본 VDI에 의존한다.
+- Clean01의 SATA 1만 비우고 디스크 단독 부팅으로 변경했다. 기존 ISO 파일, SATA 2 시험 DVD, 기존 세 VM, 호스트 보안·네트워크 설정, 앱 소스·설치본은 변경하지 않았다. 관찰 결과는 진행 대장·이슈·로컬 검증표에 기록했다.
+- 매체 설정만 되돌릴 때는 허용 범위를 확인하고 Clean01이 정상 종료된 후 SATA 1에 기존 Windows ISO를 다시 읽기 전용으로 연결하고 두 번째 부팅 장치를 DVD로 지정한다. 전체 상태를 되돌릴 때는 먼저 이후 변경을 별도로 보존하고 승인 후 VirtualBox에서 해당 스냅샷을 복원한다. 검은 화면 당시의 실행 상태로 돌아가므로 복원을 자동 실행하지 않는다. 기본 VDI와 차등 VDI를 개별 삭제·이동하지 않는다.
+
+### 2026-12-30 · 06 저장 상태 재개 후 약 3시간 경과 관측
+
+- 사용자가 확인한 검은 화면과 Clean01의 디스크·가상 CPU·화면 갱신 관측을 `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 기록했다. 23:16~23:17의 관측은 읽기 전용이다. 이 기록만 되돌릴 때는 20시의 설치 경과와 저장 상태 재개 기록을 유지한다.
+
+### 2026-12-30 · 06 Clean01 검은 화면 진단 및 저장 상태 재개
+
+- Windows 설치 자동 재시작 후의 검은 화면을 11:38의 DVD 부팅과 구분해 `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 기록했다. 정체 확인 후 Clean01만 일시정지·재개하고, 상태를 저장한 뒤 사용자 선택에 따라 같은 VM의 저장 상태를 재개했다.
+- 새 VM이나 복구 사본을 만들지 않았다. 기존 세 VM, 설치 DVD 연결, 보안 설정, 앱·설치 후보는 변경하지 않았다. 검토 기록만 되돌릴 때는 이번 20시 이후 항목만 구분한다. 재개한 실행 상태는 이전 시점의 별도 백업이 아니다. 설치 진행분을 보존하려면 강제 종료하지 않는다.
+
+### 2026-12-30 · 06 신규 격리 VM Clean01 생성 및 Windows 설치 매체 부팅
+
+- `artifacts/t06-offline/AI-Collab-T06-010-Clean01/`에 독립 구성·96GiB 동적 VDI·UEFI 저장소를 새로 만들고 VirtualBox에 등록했다. 기존 두 ISO는 읽기 전용으로 연결했다. 펌웨어 정체와 DVD 입력 시간 초과를 분리해 기록했다. 최종 구성은 4 vCPU·8GiB, 보안 부팅·TPM 2.0이며 NIC·공유 수단을 차단했다.
+- `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 확인 범위와 재개 지점을 남겼다. 앱 소스와 설치 후보는 그대로이며 VM 구성·디스크·펌웨어는 Git에서 제외했다.
+- 현재 작업을 보관할 때는 새 VM의 설치 진행을 확인하고 정상 종료 또는 VirtualBox의 상태 저장을 사용한다. 등록 해제가 필요한 경우 별도 승인 후 전원이 꺼진 Clean01의 등록만 해제하고 파일은 보존한다. 기존 세 VM의 저장 상태와 두 ISO는 변경하지 않는다.
+
+### 2026-12-30 · 06 별도 환경 확보 통보 이후 시험 대상 확인
+
+- 09:17 KST에 사용자가 지정한 시험 환경 유형을 신규 VirtualBox VM으로 좁혔다. 진행 대장과 이슈에 등록 목록·가상 디스크 대조 결과를 추가했다. VM 등록·기동·디스크 변경은 없었다. 이 점검만 되돌릴 때는 해당 시각의 추가 기록만 분리한다.
+
+- `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 대상 식별 상태와 호스트 매체 재검증 결과를 기록했다. 기존 VM·설치본·시험 ISO·앱 소스를 변경하지 않았다. 되돌릴 때는 이번 08:51 이후 기록만 구분하고 이전 기록은 유지한다.
+
+### 2026-12-30 · 06 초기 설정 완료 환경의 확보 조건과 인수 확인
+
+- `PROGRESS.md`와 `ISSUES.md`에 추가 VM 탐색 범위와 사전 구성 이미지의 적용 조건을 기록했다. `release/VALIDATION.md`에 시험 전용 PC·VM 준비 요청문, 매체 확인, 시도 횟수 계측, 복구용 사본 준비 조건을 추가했다. 요청문은 로컬 문서에만 작성했다.
+- 세 VM과 호스트의 설정, 기존 0.1.0 설치 후보 및 시험 ISO를 변경하지 않았다. 되돌릴 때는 이번 검토에 해당하는 문단과 이슈 행만 구분해 제거하고 이전 시험 기록을 보존한다.
+
+### 2026-12-30 · 06 Windows 11 개인용 오프라인 초기 설정 조건 대조
+
+- `PROGRESS.md`에 Microsoft 요구 사항 및 배포 문서 근거를, `ISSUES.md`와 `release/VALIDATION.md`에 Home·개인용 Pro의 설치 시험 보류 사유와 재개 조건을 남겼다. 원본과 두 사본은 모두 저장 상태를 유지했다. 앱·설치본·VM·설정 변경이 없어 실행 환경 복구가 필요 없다.
+- 기록을 되돌릴 경우 이번 검토 문단과 이슈 현황 행만 이전 내용으로 복구하고 08:06까지의 보존·부팅 기록은 유지한다.
+
+### 2026-12-30 · 06 두 번째 독립 사본 새 부팅과 오프라인 중단 지점
+
+- 첫 복구 사본을 상태 저장하고 `artifacts/t06-offline/AI-Collab-T06-010-Recovery02/`에 전체 사본을 만들었다. 두 번째 사본에서만 복제된 저장 상태를 해제하고 부팅해 입력 반응 회복을 확인했다. 오프라인 선택지가 보이지 않는 네트워크 초기 설정 화면에서 다시 저장했다.
+- `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 시점별 근거와 남은 설치 시험을 기록했다. 앱 소스·설치 후보·두 ISO·호스트 보안 설정은 변경하지 않았다. VM과 저장 상태는 로컬에만 보존한다.
+- 복귀가 필요하면 사용자 허용 범위와 격리를 재확인하고 해당 VM 한 대의 저장 상태만 재개한다. 원본과 첫 사본은 새 부팅 전 상태를 각각 보유한다. 두 번째 사본을 기존 디스크에 덮어쓰거나 저장 상태를 삭제하지 않는다. 문서 복구 시 이번 시점의 추가 기록과 현황 행만 구분한다.
+
+### 2026-12-30 · 06 Windows 설치 중단 의심 구간의 원본 보존과 독립 사본
+
+- 사용자 승인에 따라 `AI-Collab-T06-010`을 상태 저장하고, `artifacts/t06-offline/AI-Collab-T06-010-Recovery01/`에 전체 사본을 등록해 이 사본에서만 설치를 재개했다. 두 VM의 가상 디스크·펌웨어·상태 파일은 분리하고 두 ISO만 읽기 전용으로 공유했다. 상태 파일과 디스크는 Git·외부 공유 대상에서 제외한다.
+- 복귀가 필요한 경우 현재 VM의 설치 진행과 사용자 의사를 확인한 뒤 사본을 정상 종료하거나 별도로 상태 저장한다. 두 VM을 동시에 시작하지 않는다. 원본을 다시 사용할 때는 VirtualBox에서 원본의 저장 상태를 재개한다. 사본의 변경은 원본에 반영하지 않으며 어느 디스크도 덮어쓰지 않는다.
+- 사본에서만 일시정지 후 재개 두 차례와 상태 저장 후 재개 한 차례를 수행했다. 네트워크 설정 화면에서 응답이 돌아오지 않고 CPU 사용이 지속돼 05:43 사본을 일시정지했다. 일시정지한 사본은 전원이 유지되므로 원본을 동시에 실행하지 않는다. 다시 진행할 때는 현 상태부터 확인한다.
+- `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 이번 시험 범위와 관찰을 기록했다. 기존 코드와 설치 후보는 변경하지 않았다.
+
+### 2026-12-29~30 · 06 기존 VM에 Windows 설치 매체 연결 및 가상 디스크 설치 시작
+
+- 기존 `AI-Collab-T06-010` VM의 빈 SATA 1 광학 드라이브에 사용자가 제공한 Windows 11 한국어 x64 ISO를 읽기 전용으로 연결했다. SATA 0 시험 디스크와 SATA 2의 앱 시험 DVD 연결을 유지했다. 호스트에서 Windows 설치 프로그램이나 AI 협업실 설치 후보를 실행하지 않았다.
+- 사용자가 VM의 96GiB 가상 디스크에서 Windows 설치를 시작했다. 첫 자동 재시작 후 Windows 부팅 관리자 로드와 격리 상태를 확인했다. 이 작업으로 가상 디스크와 VM 상태가 변경됐다. ISO 연결을 해제하더라도 디스크의 설치 내용은 그대로 남는다.
+- `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 매체 확인, VM 부팅과 게스트 시험 범위를 분리해 기록했다. 가상 머신 구성·로그는 로컬에만 둔다. 앱 코드·빌드 및 두 ISO는 수정하지 않았다.
+- 연결을 되돌리려면 게스트 설치 작업이 끝나고 VM이 정상 종료된 상태에서 해당 VM의 SATA 1만 빈 광학 드라이브로 바꾼다. 설치 중 전원을 끄거나 가상 디스크를 초기화하지 않는다. 내려받은 원본 ISO 및 앱 시험 매체와 기록은 보존한다.
+
+### 2026-12-29 · 06 오프라인 설치 시험용 VM과 매체
+
+- 사용자 승인으로 Windows 11 Home 호스트에 Oracle VirtualBox 7.2.24 본체와 필수 드라이버를 설치했다. [Oracle이 공개한 SHA-256](https://download.virtualbox.org/virtualbox/7.2.24/SHA256SUMS)과 서명 유효성을 확인했다. 설치 파일은 `artifacts/t06-offline/VirtualBox-7.2.24-175303-Win.exe`다. 호스트 재부팅과 Windows 보안 설정 변경은 없었다.
+- `artifacts/t06-offline/AI-Collab-T06-010/`에 VM을 등록하고 `AI-Collab-0.1.0-T06-data.iso`를 읽기 전용 DVD로 연결했다. 매체에는 기존 0.1.0 설치 후보, 해시·안내 자료, 검사 도구 및 합성 DB 3종만 담았다. VM과 매체 및 로컬 확인용 사본은 Git 제외 대상이다.
+- `scripts/release/guest06.ps1`은 매체 사본에서 후보·설치 목록·제거 전후 DB 세트를 읽기 전용으로 대조한다. `release/VALIDATION.md`, `PROGRESS.md`, `ISSUES.md`에 기동 경로별 결과와 미실행 범위를 기록했다. 앱·의존성·기존 설치 EXE는 그대로다.
+- 전역 저장 실패 후 유휴 서비스만 종료하고 같은 VM을 다시 등록했다. 비어 있던 VirtualBox의 마지막 선택값에 시험 VM을 지정했다. 새 프로세스에서도 저장과 기동을 확인했다.
+- 되돌릴 때는 검사 기록을 먼저 보존한다. 전원이 꺼진 해당 VM에서 시험 DVD를 분리하고 VirtualBox 관리자에서 해당 VM만 등록 해제한다. 가상 디스크와 합성 자료는 보존한다. 마지막 선택값이 아직 시험 VM을 가리킬 때만 이 선택을 해제한다. 다른 VM의 사용 여부를 확인한 뒤 필요한 경우에만 별도 승인으로 Windows 설치된 앱에서 Oracle VirtualBox를 제거한다. 코드와 문서는 이번 검사 도구와 관련 기록만 되돌린다.
+
+### 2026-12-29 · 06 설치 환경 재점검
+
+- `PROGRESS.md`, `ISSUES.md`, `release/VALIDATION.md`에 0.1.0 후보의 전달 전 해시 일치와 별도 환경 미확보에 따른 T06-B 및 설치 환경 T06-C 미실행을 기록했다. 설치본·앱·의존성·사용자 자료 변경은 없다.
+- 되돌릴 때는 이 항목과 이번 재점검 기록만 이전 상태로 돌린다. 검증표의 재점검 전 내용은 `build/ai06-bt3l8T/release/VALIDATION.md`에 남아 있다. 기존 개발 환경 시험 기록과 해시 목록은 유지한다.
+
+### 2026-12-29 · v1.2 06 Windows x64 로컬 설치 후보
+
+- `package.json`, `.gitignore`에 별도 사본 빌드·패키지 시험 명령을 추가하고 설치 산출물은 제외하되 `scripts/release/` 소스는 추적 대상으로 두었다. 패키지 설치를 추가하지 않았고 기존 잠금 파일을 보존했다.
+- `scripts/release/{common,copy,runtime,package,compiler,dist,verify,guide,setup-test}.mjs`, `scripts/release/{Pack.cs,Setup.cs,setup.manifest}`에서 오프라인 Electron 원본 검사, 파일별 허용 목록, 통신·연구 모듈 배제, 내장 ZIP 검사와 일반 사용자용 확인식 설치·제거를 구현했다. Windows에 있던 Microsoft .NET Framework C# 컴파일러와 압축 라이브러리를 사용했다. 자동 설치·외부 게시·업데이트 기능은 없다.
+- `src/main/index.ts`에서 설치본과 개발 앱의 저장 위치를 분리하고 설치본 시작 인수와 자동 연계 환경 설정을 차단했다. `src/storage/{sqlite,ledger}.ts`에서 기존 빈 파일 및 미등록 실행 속성이 포함된 현행 모의 기록을 거부한다. 스키마는 v4를 유지한다.
+- `tests/{inventory06,packaged06,packaged06.e2e,restore06}.mjs`, `tests/setup06.cs`로 모의·인계·잠금, 동일 패키지 재시작, 손상·이관 실패, 중복 실행, 권한 거부, 설치 엔진과 보존을 시험했다. `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`와 로컬 `release/`의 안내·검증표·빌드 정보·목록·해시를 갱신했다.
+- 복구가 필요하면 우선 앱을 종료해 현재 코드와 사용자 자료, 정상 백업 및 해당 설치 파일을 별도 보관한다. 06에서 추가한 소스·시험·스크립트와 기존 파일의 06 변경분만 05 종료 시점과 비교해 되돌린다. 기존 미커밋 변경과 BUG-013~016은 보존한다. 개발 앱에 설치본 DB를 덮어쓰지 않는다. 실제 설치한 경우 같은 후보의 확인 창에서 해당 버전만 제거한다. 예상과 다른 파일이 있으면 임의로 지우지 않고 [복구 조건](ISSUES.md)을 따른다.
+
+### 2026-12-29 · v1.2 05 합성 파일과 개별 승인
+
+- `src/core/{room,tools}.ts`, `src/main/{ipc,tool-ipc,tools,window}.ts`, `src/preload/index.cts`에 완료 작업·역할·버전·허용 형식·등록 파일 검증과 일회성 승인을 연결했다. 사용자 조작으로만 합성 폴더를 준비하고 사본을 저장한다. 기한 판단·공유 동의는 저장에 사용할 수 없다.
+- `src/tools/{files,workspace,formats,connectors}.ts`에 Windows 핸들 기반 입력 조회·배타적 새 사본 생성, 사용자와 SYSTEM 전용 생성 권한, UTF-8 Markdown·CSV와 외부 도구 6종의 메모리 대역을 추가했다. 기존 Koffi 3.6.0만 사용하며 종속성과 잠금 파일 변경은 없다.
+- `src/storage/{sqlite,copies}.ts`에서 v3의 작업·시도 원장을 보존하고 v4에 합성 자료 등록, 승인 대상과 상태 사건을 추가했다. 승인 소비와 실행 의도는 함께 커밋하고, 재시작 시 기록 중이던 대상은 읽기 대조만 한다. DB에는 절대 경로와 파일 본문, 모의 서비스 초안을 기록하지 않는다.
+- `src/renderer/{app,ManualPanels,Panels,Settings,ToolsPanel}.tsx`, `src/renderer/{style,tools}.css`에 검토 완료·사본별 승인 사용·저장 결과, 경로·내용 미리보기, 거절·취소·재열람 및 서비스별 모의 권한을 표시했다. 3열 4영역은 유지했다.
+- `package.json`, `scripts/local-build.mjs`에 `test:tools`와 빌드 허용 목록을 적용했다. `tests/{connectors05,files05,formats05,tools05,ipc,storage,store04}.test.ts`, `tests/{files05,copies05,restart}.mjs`, `tests/{restart,room,tools05}.e2e.mjs`에서 접근 제한, 복구·이관, 화면 조작과 승인 경계를 시험했다. 합성 화면 7장은 `artifacts/v12-05-*.png`에 분리했다. 로컬 경로가 표시되는 도구 화면은 캡처하지 않았다.
+- `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 실행·한계·복구 조건을 남겼다. 05 이전 미커밋 작업과 BUG-013~016 기록, 개정안 원본은 유지했다.
+- 되돌리려면 앱을 닫고 현재 소스·DB·저널·이관 사본·입출력 폴더를 별도 로컬 위치에 먼저 보존한다. 위 경로의 05 변경분만 04 종료 시점과 비교해 코드·시험·허용 목록을 함께 복원한다. 04 앱으로 v4 DB를 열거나 버전 숫자만 바꾸지 않는다. 이관 전 v3 사본을 별도 경로에서 검증하고 [복구 절차](ISSUES.md)에 따라 같은 시점의 자료로 복원한다. 이후 승인 기록은 이전 사본에 없으므로 v4 원본도 유지한다. 기존 산출물을 따로 보관하고 빈 출력 경로에서 다시 빌드·시험한다.
+
+### 2026-12-29 · v1.2 04 모의 자동 협업과 사용자 인계
+
+- `src/core/{contracts,room,collaboration,room-state}.ts`, `src/providers/room-mock.ts`에서 병렬·교차 검토·의견 조율을 구분한다. 두 독립 입력을 겹쳐 실행하고, 둘 다 확정된 후에만 허용 근거를 넘긴다. 수정과 상대 재검토를 한 회로 센다. 직전 시도 연결, 잔여량, 동일 오답과 공지 효력을 원자료로 검사한다.
+- `src/core/{manual,handoff}.ts`, `src/providers/handoff.ts`, `src/main/{ipc,manual,session}.ts`에서 수동 발행과 재공유 확인, 권한·쟁점 선택, 실패 대상 재시도, 중단 확인과 원문 없는 복구를 연결했다. 실제 모델·계정 조회는 일반 빌드에서 계속 잠근다.
+- `src/storage/sqlite.ts`, 새 `src/storage/ledger.ts`, `scripts/local-build.mjs`에 v3 이관과 검증을 추가했다. 이전 기록은 조회 전용, 알 수 없는 모드·방식은 격리한다. 작업과 사건, 시도 원장, 공급사별 미결 1건 제약을 하나의 트랜잭션으로 관리한다. 새 패키지는 없다.
+- `src/renderer/{app,Panels,ManualPanels,Review,Settings}.tsx`, `src/renderer/presentation.ts`, `src/renderer/style.css`에서 3열 4창을 유지하고 예산 B, 동일 오답, 권한 부족, 수동 수정·재검토·재공유, 승인 만료와 남은 횟수를 표시한다.
+- 새 `tests/{auto04,manual04,store04}.test.ts`, 기존 `tests/{collaboration,ipc,manual,mock03,recovery,session,session-manual,storage}.test.ts`, `tests/{collaboration,flows,handoff,restart,room}.e2e.mjs`, `tests/restart.mjs`에서 순서·오류·상한·경합·변조·재시작과 화면을 검증했다. 이전 캡처와 분리해 합성 화면 7장만 `artifacts/v12-04-*.png`에 남겼다. `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 실행·판정·복원 조건을 기록했다.
+- 되돌릴 때는 현재 소스와 DB·저널·사본을 별도 로컬 경로에 먼저 보관한다. 위 경로에서 04 변경분만 03 종료 시점과 비교해 코드·시험·빌드 목록을 함께 복원한다. 03 이전 미커밋 작업과 BUG-013~016 기록은 유지한다. 03 앱으로 v3 DB를 열거나 버전 번호만 낮추지 않는다. 이전 버전이 필요한 경우 이관 직전 같은 시점의 v1·v2 사본을 별도 경로에서 검증한다. 이관 이후 기록은 그 사본에 없으므로 v3 원본도 유지한다. 이전 빌드 산출물을 따로 보존하고 빈 출력 경로에서 형 검사·시험·빌드를 다시 실행한다. [DB 복구 절차](ISSUES.md)를 따른다.
+
+### 2026-12-29 · 21:33 KST v1.2 03 작업창과 설정
+
+- `src/renderer/{app,Panels,Settings,ManualPanels,Workspace}.tsx`, `src/renderer/presentation.ts`, `src/renderer/{style,workspace}.css`에 모의·인계 구분, 30·34·36% 배치, 개별 확대·복귀, 초점·스크롤 유지, 설정과 상태·근거·잔여 시도 표시를 연결했다. 기존 배정과 진행 방식은 유지한다. 화면의 cross·consensus는 기존 저장값 review·debate에 대응한다.
+- `src/core/{room,manual,collaboration,room-state}.ts`에서 수동 인계 계약, 모의 회차 설정과 2·4·6건 상한을 적용했다. 완료 회차는 수정 뒤 상대 검토가 관찰된 경우에만 집계한다. 과거 DB의 수정 횟수는 그대로 보존한다.
+- `src/main/{index,window,ipc,session,manual}.ts`, `src/preload/index.cts`에 대상·작업·버전·승인·발행 ID 대조, 명시적인 복사와 수동 반입을 추가했다. 인계 원문은 해당 창의 메모리에만 보관한다. 실연동은 잠긴 상태다.
+- `scripts/desktop.mjs`, `scripts/local-build.mjs`에 메모리 DB로 실행하는 기동 검사와 빌드 파일 2개를 추가했다. 새 의존성, 사용자 설정 변경, SQLite 스키마 변경은 없다.
+- `tests/{manual,session-manual,mock03,ipc,recovery,collaboration}.test.ts`, `tests/{room,layout03,handoff,flows,collaboration}.e2e.mjs`에서 개별 확대, 인계 및 모의 실패·권한·복구 회귀를 시험했다. 기존 캡처와 구분해 합성 화면만 `artifacts/v12-03-*.png`에 저장했다. `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 사용법과 검증 범위를 기록했다.
+- 복구 시 현재 작업본과 02까지의 미커밋 변경을 먼저 별도 보관한다. 위 경로에서 03 추가분만 비교해 화면·공유 타입·메인·preload 및 시험·빌드 목록을 함께 02 상태로 복원한다. 기존 02 인계 세션, 실연동 잠금, BUG-013~016과 과거 기록은 보존한다. 03 dist는 별도 보관하고 빈 출력 경로에 `npm run build` 후 02의 형 검사·전체 시험·두 데모·잠금 진단을 확인한다. 개인 DB는 교체하거나 지우지 않는다.
+
+### 2026-12-29 · 21:15 KST v1.2 02 합성 스트림과 수동 인계
+
+- `package.json`, `tsconfig.build.json`, `scripts/local-build.mjs`에 합성 인계 진입점과 31개 일반 빌드 파일 목록을 반영했다. 계정 관련 기존 명령의 실행 거부를 유지했다. 패키지 설치와 의존성·잠금 파일 변경은 없다.
+- `src/core/contracts.ts`, `src/providers/{process,cli,trial}.ts`에서 인계와 실행기 모드의 타입을 분리했다. 연구 경로의 실행 허가나 배포 대상을 늘리지 않았다.
+- `src/core/handoff.ts`, `src/providers/handoff.ts`, `src/handoff-demo.ts`에 발췌·확인·발행·텍스트 반입·재공유와 시도 원장을 추가했다. `src/providers/local-policy.ts`와 `src/check-live.ts`에서 미확인·위험 조건을 공급사별로 표시하고 모든 실연동을 잠갔다.
+- `src/providers/stream.ts`, `src/providers/room-mock.ts`에 최종 응답·성공 턴·종료 사유·메시지 연결 검사를 적용했다. BUG-013~016의 위험 신호와 진단 순서를 유지했다. `tests/fixtures/cli.ts`와 `tests/{claude-refresh,claude-startup,claude-subtype,process,trial,windows}.test.ts`의 합성 성공 표본을 맞췄다.
+- `tests/{handoff,local-policy,offline,room-offline,stream}.test.ts`에서 비용·인계·실행 경계와 실패 후 정리를 검증했다. `README.md`, `PROGRESS.md`, `ISSUES.md`, `CHANGELOG.md`에 사용법과 시험·실패·재개 근거를 기록했다.
+- 복구 시 현재 작업본과 01까지의 미커밋 변경을 별도로 보관한다. 위 파일에서 02의 추가분만 비교해 인계 예제·신규 모듈과 시험, 모드 타입, 성공 표본·파서, 잠금 안내와 빌드 목록을 함께 01 상태로 되돌린다. 기존 BUG-013~016과 01의 실연동 차단을 유지한다. 02의 dist는 빌드 대상 밖으로 별도 보관하고 빈 출력 경로에 다시 빌드한다. `npm run typecheck`, `npm test`, `npm run build`, `npm run demo`와 잠금 거부를 확인한다. 인계 자료는 디스크에 저장하지 않아 DB 복구가 필요 없다.
+
+### 2026-12-29 · 20:58 KST v1.2 01 일반 빌드와 합성 예산
+
+- `package.json`, `tsconfig.json`, `tsconfig.build.json`, `scripts/local-build.mjs`, `src/check-live.ts`에서 일반 빌드 진입점과 파일 목록을 제한했다. 기존 연구 코드와 잠금 파일을 보존하고 계정·CLI 관련 명령은 잠금 사유만 반환한다. 구버전 dist는 이 작업 공간의 `artifacts/dist-before-v12-20261229/`에 실행 대상 밖으로 분리했다.
+- `src/core/{budget,contracts,task}.ts`, `src/demo.ts`, `src/providers/mock.ts`에서 단가 양수, A 한정 고의 오류, 구조화된 인원과 금액 대조, 작업·요청·단계·시도별 사건 순번과 활성 오류 중단을 적용했다.
+- `src/providers/{stream-contract,process,mock-process,room-mock,claude-startup,isolation,stream}.ts`에서 공통 상수와 모의 전용 판독을 분리했다. 기존 BUG-013~016의 설정·진단과 SQLite 형식, GUI 배치는 보존했다.
+- `tests/fixtures/budgets.ts`, `tests/{budget,task,trial,offline,room-offline}.test.ts`에 경계와 회귀 시험을 반영했다. [시험 원장](PROGRESS.md)에서 BUG-017·018의 초기 실패 및 수정 뒤 전체 349건 통과를 확인할 수 있다. 실계정과 외부 모델은 사용하지 않았다.
+- 복구 시 이번 변경 단위만 기존 작업 사본과 비교하고 `isolation.ts`·`stream.ts`의 미커밋 BUG-016 변경을 유지한다. 공통 상수·호출부와 연관 시험은 함께 복구한다. 구버전 dist를 재사용하지 않고 일반 빌드 잠금을 유지한 상태로 다시 형 검사·시험·빌드한다. DB 이관이나 계정 변경은 없다.
+
+### 2026-12-29 · 통합 개발 기준 1.2
+
+- 기준서 13종과 시작 안내, 00~08 프롬프트를 기존 저장소에 통합한다. [기술 검토](reference/Review.md)와 60개 화면 시안은 참고 자료로 보존한다. 44개 참조 예제와 [보완 시험 53건](reference/TestCatalog.md)을 앱 시험과 구분한다.
+- 기존 진행·실패 기록과 BUG-013~016을 유지하고 신규 확인 항목은 V12-Q 번호로 구분한다. 01~06 일반 빌드와 07 공급사별 자격·08 자동 협업의 별도 후보를 분리한다. 구독·실행기·신원·공유 범위 변경 시 재판정하며 이전 실험 승인을 승계하지 않는다.
+- 문서 복구 시 개정안 원본 및 기존 작업 사본을 파일별로 비교한다. 이전 실연동 절차를 활성화하거나 미커밋 변경·시험 이력을 초기화하지 않는다.
+
+### 2026-12-29 · 20:29 KST BUG-016 초기 플러그인 목록 진단과 세션 격리
+
+- [Claude 세션](src/providers/isolation.ts)의 계정 플러그인·스킬 동기화 및 사용자 훅을 명시적으로 차단했다. [설치본 검사](tests/isolation.win.mjs)에 고정 모델·도구 인수를 포함한 빈 홈 목록 대조를 추가했다. 보호 기능과 비어 있지 않은 초기 목록 차단을 유지했다.
+- [진단](src/providers/claude-plugins.ts)은 내장 이름 일치, 비표준 활성·비활성 표시, 도구 요청·결과·사용 보고를 구분한다. 정상 정리와 정리 오류 모두에서 최초 신호와 고정 분류만 전달한다. 비로그인·모의 시험을 통과했다. 인증된 환경의 발생 원인과 해결 여부는 미확인이다.
+- 되돌리려면 이번 격리·진단·보고 코드와 연관 시험, [격리 안내](docs/profile-isolation.md) 및 검증 기록 변경만 함께 복원한다. 20:13 시험과 사후 확인 기록을 보존한다. 의존성·개인 설정·저장 형식 변경은 없다. 복원 후 검증 전까지 실연동은 보류한다.
+
+### 2026-12-29 · 20:13 KST T02-L 공통 UTC 적용 후 재시험
+
+- [실연동 1회](PROGRESS.md)에서 Claude 첫 갱신 시각을 통과한 뒤 초기 플러그인 목록 신호로 양쪽을 중단했다. 교환·재시도 없이 승인을 종료했다. 별도 정리 오류는 보고되지 않았다.
+- [BUG-016](ISSUES.md)에 최초 신호와 초기화·세션 검사의 한계, 격리·사용량 사후 대조 및 합성 시험 11건을 기록했다. 사용자가 양쪽 모두 표시 변화와 추가 차감·충전·결제가 없음을 확인했다.
+- 이번 변경은 진행 대장·이슈·변경 이력에 한정한다. 기록 정정 시 해당 항목만 이전 문서와 대조한다. 코드·설정 변경은 없고 이미 시도한 요청과 종료된 승인은 되돌릴 수 없다.
+
 ### 2026-12-29 · 20:07 KST BUG-014·015 검토와 T02-L 준비 점검
 
 - 16:54 실연동 중단 및 사후 확인, 17:50 비로그인 재현, 19:09 공통 UTC 적용 후 비로그인 5회 통과를 [진행 대장](PROGRESS.md)에서 대조했다. 새 실연동은 실행하지 않았다.
