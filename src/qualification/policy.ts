@@ -5,7 +5,7 @@ import { data, matches } from "./records.ts";
 import { routeFor, routeInfo, type ResearchRoute } from "./routes.ts";
 import { assessResearch } from "./research.ts";
 import { formats } from "./protocol.ts";
-import { runtimeIssues } from "./runtime.ts";
+import { runtimeIssues, type ObservationOrigin } from "./runtime.ts";
 
 export { controlsFor, sources, type Reason } from "../providers/mock-policy.ts";
 
@@ -30,7 +30,8 @@ export function targetFor(provider: Provider, attempt: number, channel: Research
 export type Target = ReturnType<typeof targetFor>;
 
 // 단독 시험의 입력은 합성 예산 A로 계속 한정한다.
-export function assess(target: Target, observation: unknown, now: number, pinned?: readonly number[]) {
+export function assess(target: Target, observation: unknown, now: number, pinned?: readonly number[],
+  origin?: ObservationOrigin) {
   const observed = data(observation);
   const request = data(observed.request);
   const { reasons, times } = assessEvidence(target, observed.evidence, now, pinned);
@@ -45,7 +46,7 @@ export function assess(target: Target, observation: unknown, now: number, pinned
     scope.push({ field: "input", state: request.input ? "fail" : "unknown", label: "합성 예산 A의 승인된 세 필드만 허용" });
   }
   const study = assessResearch(target, observed.research, now, pinned?.slice(times.length));
-  return { reasons: [...scope, ...reasons, ...study.reasons, ...runtimeIssues(target, observed.runtime)],
+  return { reasons: [...scope, ...reasons, ...study.reasons, ...runtimeIssues(target, observed.runtime, request.target, origin)],
     times: [...times, ...study.times] };
 }
 

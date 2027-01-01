@@ -164,6 +164,8 @@ main > .warning, .duplicate { margin-bottom: 10px; }
 .empty h3 { margin: 18px 0 9px; font-size: 18px; }
 .empty p, .muted { color: var(--muted); }
 .feed { flex: 1; }
+.review-progress { margin: 6px 0; padding: 8px 10px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 13px; line-height: 1.5; }
+.review-progress b { color: var(--accent); }
 .rule { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
 .rule::before, .rule::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .note { display: flex; gap: 10px; }

@@ -1,6 +1,9 @@
 import type { ResearchRoute } from "./routes.ts";
 import { data } from "./records.ts";
 import { authorizedOutcome } from "./trial.ts";
+import { targetFor } from "./policy.ts";
+import { routeInfo } from "./routes.ts";
+import { readAnchor, settlementAt, type Anchor } from "./settlement.ts";
 
 // 합성 DB의 생성자는 격리한 시험 쪽에서만 주입한다. 연구 모듈은 DB 드라이버를 가져오지 않는다.
 export interface JournalDb {
@@ -76,6 +79,11 @@ const owners = new WeakMap<JournalDb, {
 }>();
 // 전용 연결에서도 최종 판정 작성은 원장의 단일 INSERT 문에만 허용한다.
 const confirming = new WeakSet<JournalDb>();
+const adjusting = new WeakSet<JournalDb>();
+const adjustmentTable = `CREATE TABLE research_adjustments (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, instance TEXT NOT NULL, position INTEGER NOT NULL,
+  event TEXT NOT NULL, UNIQUE(instance,position)
+) STRICT`;
 const committingProof = new WeakMap<JournalDb, () => boolean>();
 
 // SQLite에서 이전 authorizer를 돌려받을 수 없다. 타인 소유 연결은 인수하지 않고
@@ -91,6 +99,10 @@ export function dedicatedDatabase<A extends unknown[], T extends JournalDb>(Base
       let selects = 0;
       const owner = (code: number, name: string | null, column: string | null) => {
         if (code === sql.select) selects++;
+        if (name === "research_adjustments") {
+          if (code === sql.insert && !adjusting.delete(db)) return sql.deny;
+          if (code === sql.update || code === 9 /* SQLITE_DELETE */) return sql.deny;
+        }
         if (name === "research_finalized") {
           if (code === sql.insert && !confirming.delete(db)) return sql.deny;
           if (code === sql.update && column === "verdict") return sql.deny;
@@ -420,7 +432,8 @@ export class ResearchJournal {
         check(grant);
         const phase = execution(grant.phase, route, reserved, marks, outcome);
         check(!nested);
-        this.#append({ route, attempt, outcome }, false, { marks, phase },
+        const settlement = grant.schedule && { route, attempt, generation: this.#generation, schedule: grant.schedule };
+        this.#append({ route, attempt, outcome }, false, { marks, phase, settlement },
           () => outcome !== "PASS" || finalCheck() === true,
           () => !nested && (outcome !== "PASS" || !grant.signal.aborted));
       }),
@@ -464,6 +477,45 @@ export class ResearchJournal {
       const { freeze, proofs } = this.#snapshot();
       return { generation: this.#generation, freeze, proofs };
     });
+  }
+
+  // 원래 사건·성공 수신표·단계별 증거는 변경하지 않는다. 복원 자체는 후속 수신을 진행하지 않는다.
+  settlements() {
+    return this.#transaction(false, () => this.#snapshot().settlements);
+  }
+
+  // 호출자는 이미 종료한 시도만 지정한다. 수치·판정·영수증·확정 콜백은 받지 않는다.
+  advanceSettlement(route: ResearchRoute, attempt: number) {
+    valid(route, attempt);
+    let pending: string | undefined;
+    return this.#transaction(true, () => {
+      const snapshot = this.#snapshot();
+      const index = snapshot.anchors.findIndex(a => a.route === route && a.attempt === attempt);
+      const anchor = snapshot.anchors[index], current = snapshot.settlements[index];
+      check(anchor && current && current.remaining > 0);
+      const position = current.events.length + 1;
+      const expected = settlementAt(anchor, current.original, position);
+      const db = this.#db;
+      const event = JSON.stringify(expected.events.at(-1));
+      let statement: ReturnType<JournalDb["prepare"]>;
+      adjusting.add(db);
+      try {
+        statement = db.prepare("INSERT INTO main.research_adjustments(instance,position,event) VALUES(?,?,?)");
+        check(!adjusting.has(db));
+      } finally { adjusting.delete(db); }
+      check(statement.run(anchor.schedule.instance, position, event).changes === 1);
+      const written = this.#snapshot();
+      check(JSON.stringify(written.settlements[index]) === JSON.stringify(expected));
+      check(JSON.stringify(written.proofs) === JSON.stringify(snapshot.proofs));
+      pending = JSON.stringify(written);
+      return expected;
+    }, undefined, undefined, () => this.#transaction(false, () => {
+      const restored = this.#snapshot();
+      check(pending && JSON.stringify(restored) === pending);
+      const result = restored.settlements.find(s => s.route === route && s.attempt === attempt);
+      check(result);
+      return result;
+    }));
   }
 
   // 실행기의 정리 결과와 원장 연결 정리 결과는 서로 덮어쓰지 않는다.
@@ -519,7 +571,9 @@ export class ResearchJournal {
     const { route, attempt, outcome } = event;
     try {
       const prior = this.#transaction(true, () => {
-        const rows = this.#read("none");
+        const snapshot = this.#snapshot("none");
+        check(snapshot.freeze === null);
+        const rows = snapshot.rows;
         const expected = [...rows];
         check(rows.at(-1)?.outcome !== "CHECKING");
         apply(expected, event);
@@ -546,7 +600,7 @@ export class ResearchJournal {
     }
   }
 
-  #append(event: Entry, starting: boolean, proof?: { marks: Marks; phase: Phase },
+  #append(event: Entry, starting: boolean, proof?: { marks: Marks; phase: Phase; settlement?: Anchor | undefined },
     finalCheck?: () => boolean, exclusive?: () => boolean) {
     this.#transaction(true, () => {
       const expected = this.#read(starting ? event : "none");
@@ -559,6 +613,10 @@ export class ResearchJournal {
       check((expected.length > count) === starting);
       const { route, attempt, outcome } = event;
       const db = this.#db;
+      // 기존 07-2 DB는 그대로 읽고 첫 합성 정산 표본과 같은 거래에서만 확장한다.
+      if (proof?.settlement && !db.prepare("SELECT name FROM main.sqlite_schema WHERE name='research_adjustments'").all().length) {
+        db.exec(adjustmentTable);
+      }
       const write = expected.length > count
         ? db.prepare("INSERT INTO main.research_attempts(outcome,route,attempt) VALUES(?,?,?)").run(outcome, route, attempt)
         : db.prepare("UPDATE main.research_attempts SET outcome=? WHERE route=? AND attempt=? AND outcome=?")
@@ -650,6 +708,7 @@ export class ResearchJournal {
     const rows: Entry[] = [];
     const origins: Entry[] = [];
     const proofs: Proof[] = [];
+    const anchors: Anchor[] = [];
     const verdicts: string[] = [];
     for (const [index, event] of events.entries()) {
       check(event.seq === index + 1);
@@ -668,7 +727,16 @@ export class ResearchJournal {
       const marks = verdict(Object.fromEntries(fields.map(key => [key, proof[key]])), outcome);
       check(typeof proof.phase === "string" && proof.phase.length < 128);
       const phase = execution(JSON.parse(proof.phase), route, reserved, marks, outcome);
-      check(proof.phase === JSON.stringify(phase) && event.verdict === JSON.stringify({ marks, phase }));
+      check(proof.phase === JSON.stringify(phase));
+      if (event.verdict !== JSON.stringify({ marks, phase })) {
+        check(phase.sent === 1 && typeof event.verdict === "string" && event.verdict.length < 32768);
+        const target = targetFor(routeInfo(route).provider, attempt, route);
+        const settlement = readAnchor(data(JSON.parse(event.verdict)).settlement, target, this.#generation);
+        check(event.verdict === JSON.stringify({ marks, phase, settlement }));
+        check(!(settlement.schedule.pending || settlement.schedule.uncertain) || marks.billing !== "PASS");
+        check(settlement.generation >= (anchors.at(-1)?.generation ?? 1));
+        anchors.push(settlement);
+      }
       verdicts.push(event.verdict);
       proofs.push({ route, attempt, outcome, ...marks });
     }
@@ -696,9 +764,46 @@ export class ResearchJournal {
       stored[i]?.route === route && stored[i]?.attempt === attempt && stored[i]?.outcome === outcome));
     const latest = rows.at(-1);
     this.#verifyAdmissions(origins, latest, pending, intent);
-    const freeze = origins.length > rows.length ? "ISSUED" as const :
+    const settlements = this.#adjustments(anchors, proofs);
+    const hold = settlements.find(item => item.freeze);
+    // 미처리·귀속 불명·충돌·실패 뒤에는 다른 경로에도 발급·예약·확정 이력이 생길 수 없다.
+    if (hold) check(hold.route === latest?.route && hold.attempt === latest.attempt && origins.length === rows.length);
+    const base = origins.length > rows.length ? "ISSUED" as const :
       latest && latest.outcome !== "PASS" ? latest.outcome : null;
-    return { rows, proofs, freeze, lastPhase: receipts.at(-1)?.phase };
+    const freeze = base === "FAIL" ? base : hold?.freeze ?? base;
+    return { rows, proofs, freeze, lastPhase: receipts.at(-1)?.phase, anchors, settlements };
+  }
+
+  #adjustments(anchors: Anchor[], proofs: Proof[]) {
+    const db = this.#db;
+    const schema = db.prepare("SELECT sql FROM main.sqlite_schema WHERE name='research_adjustments'").all();
+    if (!anchors.length) {
+      check(!schema.length);
+      return [];
+    }
+    check(schema.length === 1 && schema[0]?.sql === adjustmentTable);
+    const rows = db.prepare("SELECT seq,instance,position,event FROM main.research_adjustments ORDER BY seq").all();
+    const high = db.prepare("SELECT seq FROM main.sqlite_sequence WHERE name='research_adjustments'").all();
+    check(rows.length ? high.length === 1 && high[0]?.seq === rows.length : !high.length);
+    const ids = new Set<string>();
+    let offset = 0;
+    const status = anchors.map(anchor => {
+      const { instance } = anchor.schedule;
+      check(!ids.has(instance));
+      ids.add(instance);
+      const proof = proofs.find(p => p.route === anchor.route && p.attempt === anchor.attempt);
+      check(proof && proof.billing !== "NOT_RUN");
+      const start = offset;
+      while (rows[offset]?.instance === instance) offset++;
+      const state = settlementAt(anchor, proof.billing, offset - start);
+      for (const [i, event] of state.events.entries()) {
+        const row = rows[start + i]!;
+        check(row.seq === start + i + 1 && row.position === i + 1 && row.event === JSON.stringify(event));
+      }
+      return state;
+    });
+    check(offset === rows.length);
+    return status;
   }
 
   // 사건과 시도가 과거의 같은 번호·경로로 함께 바뀌어도 승인 이력 및 경로별 최고 번호와 대조한다.
@@ -744,7 +849,8 @@ export class ResearchJournal {
     }
   }
 
-  #transaction<T>(write: boolean, run: () => T, confirm?: () => boolean, success?: Entry): T {
+  #transaction<T>(write: boolean, run: () => T, confirm?: () => boolean, success?: Entry,
+    recoverAdjustment?: () => T): T {
     const db = this.#db;
     assertDedicated(db);
     check(!db.isTransaction);
@@ -777,6 +883,11 @@ export class ResearchJournal {
         try { db.exec("ROLLBACK"); } catch { this.#cleanupFailed = true; }
       }
       if (db.isTransaction) this.#frozen = this.#cleanupFailed = true;
+      // 정정 COMMIT의 응답만 유실됐다면 같은 세대의 원장 전체와 다시 대조한다.
+      // 실행 승인·최종 확정 거래에는 적용하지 않는다. 쓰기나 모델 요청의 재시도는 없다.
+      if (uncertain && recoverAdjustment && !confirm && !success && !compromised.has(db)) {
+        try { return recoverAdjustment(); } catch { /* 불일치·확인 불가는 기존 격리 절차로 보낸다. */ }
+      }
       if (uncertain || compromised.has(db)) this.#quarantine();
       throw new Error(error);
     }

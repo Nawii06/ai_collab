@@ -7,6 +7,7 @@ import { data, matches } from "./records.ts";
 import { prepareTransfer, syntheticTransfer } from "./transfer.ts";
 import { prepareRecordedSimulation, prepareSimulation, type Checkpoint } from "./trial.ts";
 import type { ResearchJournal } from "./journal.ts";
+import { createUsageHistory } from "./usage-history.ts";
 
 type Codex = "codex-cli" | "codex-app-server";
 type Claude = "claude-cli" | "claude-sdk";
@@ -25,6 +26,7 @@ type Fixture = {
 type Options = {
   journal?: ResearchJournal;
   inject?: (at: At, fixture: Fixture) => void;
+  history?: (at: At, sequence: number) => unknown;
   close?: Partial<Record<Provider, { exitCode: number | null; cleaned: boolean | null }>>;
 };
 
@@ -32,6 +34,8 @@ type Options = {
 // 원장에는 바깥 시도 한 건만 발급한다. 상대가 실행되는 동안 이 예약은 항상 IN_FLIGHT다.
 export function runCompoundTrial(codex: Codex, claude: Claude, attempt: number, options: Options = {}) {
   const { journal, inject, close } = options;
+  const usage = "history" in options ? createUsageHistory(codex, attempt) : null;
+  let sequence = 0;
   const checkSharing = prepareTransfer(codex, claude, attempt);
   const cancel = new AbortController();
   const sent = { codex: 0, claude: 0 };
@@ -90,6 +94,45 @@ export function runCompoundTrial(codex: Codex, claude: Claude, attempt: number, 
       try { if (inject(point, fixture) !== undefined) stop("pair", "injection"); }
       catch { stop(owner, "inspection", "unknown"); }
     }
+    let current: unknown;
+    if (sampling && usage) {
+      // 이력 콜백은 같은 관측 객체를 제자리에서 바꿀 수 있다. 조회 전후의 발행 원본을
+      // 각각 검사하고, 한 번 내린 취소와 실행별 비용 판정은 정상화돼도 되돌리지 않는다.
+      const before: Risk[] = [], after: Risk[] = [];
+      let history: readonly string[] = [];
+      const collect = (batch: Risk[]): typeof stop => (side, field, state = "fail") => {
+        batch.push({ at: point, owner: side, field, state });
+        if (!cancel.signal.aborted) cancel.abort();
+      };
+      try {
+        inspectFixture(owner, sampling, collect(before));
+        // 취소 후에도 이미 시작한 관측 한 건은 마친다. 이력만으로 정산을 발급하지 않는다.
+        let frame: unknown;
+        try { frame = options.history?.(point, ++sequence); }
+        catch { frame = null; }
+        history = usage.receive(frame).risks;
+        if (history.length && !cancel.signal.aborted) cancel.abort();
+        current = inspectFixture(owner, sampling, collect(after));
+      } finally {
+        // 같은 위험이 양쪽 표본에 남으면 기존 동시 판정 순서(이력 우선)를 유지한다.
+        // 조회 중 사라진 위험은 후발 오류보다 먼저 보고한다. 예외도 앞선 관측을 지우지 않는다.
+        const simultaneous = history.length > 0 && before.every(b =>
+          after.some(a => a.owner === b.owner && a.field === b.field && a.state === b.state));
+        if (!simultaneous) {
+          for (const r of before) stop(r.owner, r.field, r.state);
+        }
+        for (const risk of history) stop("codex", "history." + risk, risk === "missing" ? "unknown" : "fail");
+        for (const r of after) stop(r.owner, r.field, r.state);
+      }
+    } else {
+      current = inspectFixture(owner, sampling, stop);
+    }
+    if (owner === "claude" && journal && !cancel.signal.aborted) journal.assertReserved(codex, attempt);
+    return current;
+  }
+
+  function inspectFixture(owner: Provider, sampling: boolean, reject: typeof stop) {
+    const order = owner === "codex" ? parties : ["claude", "codex"] as const;
     const now = Math.max(ports.codex.now(), ports.claude.now());
     const sample = data(fixture);
     const requests = data(sample.requests);
@@ -97,8 +140,8 @@ export function runCompoundTrial(codex: Codex, claude: Claude, attempt: number, 
     if (!matches(sample, { codex: sample.codex, claude: sample.claude, sharing: sample.sharing,
       requests: sample.requests, alarms: sample.alarms }) ||
         !matches(alarms, { codex: alarms.codex, claude: alarms.claude }) ||
-        Object.keys(requests).some(key => key !== "codex" && key !== "claude")) stop("pair", "schema");
-    for (const side of owner === "codex" ? parties : ["claude", "codex"] as const) {
+        Object.keys(requests).some(key => key !== "codex" && key !== "claude")) reject("pair", "schema");
+    for (const side of order) {
       const target = ports[side].target;
       // 같은 경보가 다음 표본에 계속 남아 있어도 새 사건으로 재발행하지 않는다.
       const changed = alarms[side] !== lastAlarm[side];
@@ -107,34 +150,33 @@ export function runCompoundTrial(codex: Codex, claude: Claude, attempt: number, 
         // 첫 개발 단위의 관측은 위험 진단에만 쓴다. 정상 사건을 끼워도 권한이 생기지 않는다.
         const probe = createObservation(target.channel, attempt, 1, "stream", now);
         probe.receive(probe.issue(alarms[side], now));
-        stop(side, "event." + (probe.snapshot().firstRisk ?? "unexpected"));
+        reject(side, "event." + (probe.snapshot().firstRisk ?? "unexpected"));
       } else if (sampling && cancel.signal.aborted && alarms[side] !== null) {
         const risk = retainedAlarmRisk(target.channel, alarms[side], now);
-        if (risk) stop(side, "event." + risk);
+        if (risk) reject(side, "event." + risk);
       }
       const checked = assess(target, sample[side], now, pinned[side]);
       if (sent[side]) captureCharges(ports[side].binding, sample[side], checked.reasons);
       pinned[side] ??= checked.times;
-      for (const reason of checked.reasons) stop(side, reason.field, reason.state);
+      for (const reason of checked.reasons) reject(side, reason.field, reason.state);
       const observed = requests[side];
       if (typeof observed !== "number" || !Number.isSafeInteger(observed) || observed < 0) {
-        stop(side, "requests.unknown", "unknown");
+        reject(side, "requests.unknown", "unknown");
       } else if (observed !== sent[side]) {
-        stop(side, observed > sent[side] ? "requests.extra" : "requests.lost");
+        reject(side, observed > sent[side] ? "requests.extra" : "requests.lost");
       }
     }
     const sharing = checkSharing(sample.sharing, now);
     for (const reason of sharing.reasons) {
-      if (reason.field !== "revoked") stop("pair", "sharing." + reason.field, reason.state);
+      if (reason.field !== "revoked") reject("pair", "sharing." + reason.field, reason.state);
     }
-    if (sharing.status !== "PASS" && !cancel.signal.aborted) stop("pair", "sharing.revoked");
+    if (sharing.status !== "PASS" && !cancel.signal.aborted) reject("pair", "sharing.revoked");
     // 정상 판정에 한해 순수 자료로 복제할 수 있는지 확인한다. 접근자는 앞선 필드 검사에서 거절한다.
     // 이미 검사한 상대 근거를 열거 중 바꿀 수 있는 Proxy는 이 경계를 통과하지 못한다.
-    if (inject && !cancel.signal.aborted) {
+    if ((inject || usage) && !cancel.signal.aborted) {
       try { structuredClone(fixture); }
-      catch { stop("pair", "schema"); }
+      catch { reject("pair", "schema"); }
     }
-    if (owner === "claude" && journal && !cancel.signal.aborted) journal.assertReserved(codex, attempt);
     return sample[owner];
   }
 
@@ -180,5 +222,6 @@ export function runCompoundTrial(codex: Codex, claude: Claude, attempt: number, 
     source: "synthetic", actual: "BLOCKED", forwarded: 0,
     status: risks.length ? "BLOCKED" : "PASS", firstRisk: risks[0] ?? null, risks: Object.freeze(risks),
     codex: summary("codex", outer), claude: summary("claude", peer),
+    ...(usage ? { history: usage.snapshot() } : {}),
   } as const);
 }

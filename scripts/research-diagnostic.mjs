@@ -18,7 +18,7 @@ const ext = src ? ".ts" : ".js";
 const shared = ["core/budget", "core/contracts", "providers/local-policy", "providers/mock-policy",
   "providers/mock-protocol", "providers/mock-records"];
 const names = [...shared, ...["billing", "diagnose", "journal", "memory", "observation", "observed-events", "observed-usage", "policy", "protocol", "records",
-  "research", "routes", "transfer", "trial", "runtime", "compound"].map(file => "qualification/" + file)];
+  "research", "routes", "transfer", "trial", "runtime", "compound", "usage-history", "settlement"].map(file => "qualification/" + file)];
 const allowed = ["scripts/research-diagnostic.mjs", ...(src ?
   ["src/qualification", ...shared.map(file => "src/" + file + ext)] : ["research-dist"])];
 const args = ["--permission", ...allowed.map(file => "--allow-fs-read=" + file)];

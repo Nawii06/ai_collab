@@ -4,6 +4,7 @@ import { isComparison, type ComparisonAnswer, type ComparisonSource } from "../c
 import { completedRounds, exchangeFields, hasScope, parallelMs, replyTarget, sample as sampleA, sampleB, validSharing, type Turn } from "../core/collaboration.ts";
 import type { Provider, Status, Workflow, WorkEvent } from "../core/contracts.ts";
 import type { RoomTask, Sharing, Subject } from "../core/room.ts";
+import { reviewProgress, type ReviewProgress } from "../core/review-progress.ts";
 import { ConversationArt, Icon } from "./Icons.tsx";
 import { kinds, names, other, role, states, time, workflows } from "./presentation.ts";
 
@@ -230,6 +231,20 @@ function Note({ event, work }: { event: WorkEvent; work: RoomTask }) {
   </article>;
 }
 
+function ProgressNote({ entry }: { entry: ReviewProgress }) {
+  const details = [
+    entry.corrected && "실제 수정",
+    entry.newEvidence && "새 근거 확인",
+    entry.reworded && "표현만 바뀐 지적",
+    entry.repeatedOmission && "동일 누락",
+    entry.disagreement ? "미해결 이견" : entry.unresolved && "검증 미결",
+  ].filter(Boolean);
+  return <p className="review-progress" data-testid="review-progress" data-round={entry.round}>
+    <b>{entry.round ? entry.round + "차 재검토" : "독립 비교"} · {entry.progressed ? "진전 있음" : "진전 없음"}</b>
+    {" · "}{details.length ? details.join(" · ") : "기존 근거 재확인"}
+  </p>;
+}
+
 export function Coordination({ work, review, writer, limit, reason }: {
   work: RoomTask | null; review: () => void; writer: Provider; limit: number; reason: string;
 }) {
@@ -251,6 +266,7 @@ export function Coordination({ work, review, writer, limit, reason }: {
           <span data-testid="overlap">{parallelEvidence(work)}</span>
         </div>
         {events.map(event => <Note key={event.eventId} event={event} work={work} />)}
+        {reviewProgress(work).map(entry => <ProgressNote key={entry.round} entry={entry} />)}
       </div>
       {hasScope(work) && (work.status === "waiting_approval" || work.status === "waiting_decision") && <div className="decision-link">
         <p>{work.question}</p>

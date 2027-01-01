@@ -25,8 +25,17 @@ const stages = [
   "decision-pre", "decision-aggregate", "decision-wrong", "decision-late",
   "decision-cancel", "decision-lost", "decision-altered", "decision-writing",
   "decision-unacked", "decision-gap", "decision-dual", "decision-foreign", "compound-poststop",
+  "compound-history-held", "compound-history-negative", "compound-history-gap",
+  "compound-history-restored", "compound-final-history",
+  "compound-selection-key", "compound-selection-source", "compound-selection-payer",
+  "compound-selection-expiry", "compound-selection-profile", "compound-final-selection",
+  "settlement-before-pending", "settlement-after-pending", "settlement-before-debit", "settlement-after-debit",
+  "settlement-before-correction", "settlement-after-correction", "settlement-before-conflict", "settlement-after-conflict",
+  "compound-restore-cli-enter", "compound-restore-cli-submit", "compound-restore-cli-receive", "compound-restore-cli-final",
+  "compound-restore-sdk-enter", "compound-restore-sdk-submit", "compound-restore-sdk-receive", "compound-restore-sdk-final",
+  "compound-restore-cli-alarm", "compound-restore-sdk-alarm",
 ];
-assert.equal(stages.length, 70);
+assert.equal(stages.length, 99);
 assert.equal(new Set(stages).size, stages.length);
 const name = /^ai-collab-07-[a-z0-9]{6}$/i;
 const worker = join(import.meta.dirname, "restart07-child.mjs");
@@ -36,7 +45,7 @@ const modules = [
   "core/budget", "core/contracts",
   "providers/local-policy", "providers/mock-policy", "providers/mock-protocol", "providers/mock-records",
   ...["billing", "diagnose", "journal", "memory", "observation", "observed-events", "observed-usage", "policy", "protocol", "records",
-    "research", "routes", "transfer", "trial", "runtime", "compound"].map(name => "qualification/" + name),
+    "research", "routes", "transfer", "trial", "runtime", "compound", "usage-history", "settlement"].map(name => "qualification/" + name),
 ];
 const inputs = ["tsconfig.json", "package.json", "package-lock.json", "scripts/research-build.mjs",
   "scripts/research-diagnostic.mjs",
@@ -55,8 +64,12 @@ function inputDigest() {
 // 중단 직전에도 대역의 생성·송신·종료 계수를 부모가 대조한다.
 // 과거 응답 시험에서 최초 정상 대조와 변형 시험은 각각 한 번 실행된다.
 function interruptedCounts(stage) {
-  if (stage === "compound-isolation" || stage === "compound-quota") return "0:0:0";
-  if (stage === "compound-before-peer") return "2:1:2";
+  if (/^compound-restore-(cli|sdk)-enter$/.test(stage)) return "0:0:0";
+  if (/^compound-restore-(cli|sdk)-(submit|alarm)$/.test(stage)) return "2:1:2";
+  if (["compound-isolation", "compound-quota", "compound-history-held",
+    "compound-selection-key", "compound-selection-source"].includes(stage)) return "0:0:0";
+  if (["compound-before-peer", "compound-history-negative",
+    "compound-selection-payer", "compound-selection-expiry"].includes(stage)) return "2:1:2";
   if (stage === "compound-during") return "2:2:0";
   if (stage.startsWith("compound-")) return "2:2:2";
   if (stage === "observation-grant") return "0:0:0";
@@ -114,6 +127,7 @@ try {
     await run(dir, stage, false);
     await run(dir, stage, true);
     const result = stage.startsWith("transfer-") ? "공유 승인 재사용 거부 · 판정상 전달 0건 · 대역 생성·송신·종료 각 0건" :
+      stage.startsWith("settlement-") ? "원판정과 정산 이력 보존 · 4경로 동결 · 대역 생성·송신·종료 각 0건" :
       stage.startsWith("intent-") || stage.startsWith("proof-") || stage === "claim-quarantine" ||
         ["decision-altered", "decision-lost", "decision-unacked", "decision-gap", "decision-dual"].includes(stage)
         ? "미완료 또는 손상 원장 복원 거절 · 생성 및 요청 0건" :

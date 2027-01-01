@@ -12,6 +12,7 @@ import { Session } from "../dist/main/session.js";
 import { MockProcess } from "../dist/providers/mock-process.js";
 import { CleanupFailure, CliFailure } from "../dist/providers/failure.js";
 import { defaultSharing } from "../dist/core/collaboration.js";
+import { reviewProgress } from "../dist/core/review-progress.js";
 import { comparisonSource, describeComparison } from "../dist/core/comparison.js";
 import { begin, prepare, startStopping, markUncertain, clockRisk } from "../dist/core/room-state.js";
 import { toolRef } from "../dist/core/tools.js";
@@ -366,6 +367,79 @@ async function interruptedStop() {
 function sample(projectId = "project-a", scenario = "normal") {
   return { requestId: randomUUID(), request: "합성 예산 검산", projectId, assignment: "auto",
     writer: "codex", workflow: "cross", scenario, sharing: defaultSharing("budget") };
+}
+
+// 완료한 수정·재검토 쌍만 계수한다. 재시작으로 평가가 바뀌거나 미완료 회차가 승격되면 안 된다.
+async function progressRecovery() {
+  const points = {
+    "progress-first": { calls: 4, status: "running", rounds: [1] },
+    "progress-revised": { calls: 5, status: "running", rounds: [1] },
+    "progress-pending": { calls: 6, status: "waiting_decision", rounds: [1, 2] },
+    "progress-retry": { calls: 5, status: "completed", rounds: [1] },
+  };
+  const file = name => join(dir, name + ".sqlite");
+  if (prior.startsWith("progress-")) {
+    const { before, report } = saved();
+    const { calls, status, rounds } = points[prior];
+    const retry = prior === "progress-retry";
+    const db = new DatabaseSync(file(prior));
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    const stored = JSON.parse(db.prepare("SELECT snapshot FROM tasks WHERE task_id=?").get(before.taskId).snapshot);
+    assert.deepEqual(stored, before);
+    assert.equal(before.status, status);
+    const room = new Session(() => {}, 5, new SqliteStore(db));
+    const snapshot = room.snapshot(), work = snapshot.current;
+    assert.equal(work.taskId, before.taskId);
+    assert.equal(work.status, retry ? "completed" : "paused");
+    assert.deepEqual([work.calls, work.maxAttempts, work.rounds], [calls, 6, rounds.length]);
+    assert.deepEqual(work.attempts, before.attempts);
+    assert.equal(work.attempts.filter(a => a.status === "failed").length, retry ? 1 : 0);
+    assert.deepEqual(snapshot.confirmed[work.taskId], before.attempts.map(a => a.attemptId));
+    assert.deepEqual(work.grant, before.grant);
+    assert.deepEqual(work.turns, before.turns);
+    assert.deepEqual(work.events.slice(0, before.events.length), before.events);
+    assert.deepEqual(reviewProgress(work), report);
+    assert.deepEqual(report.map(entry => entry.round), rounds);
+    if (retry) {
+      assert.ok(report[0].corrected && report[0].progressed && !report[0].unresolved);
+      assert.deepEqual(work, before);
+      assert.throws(() => room.retry(ref(work)));
+    } else {
+      assert.ok(report.every(entry => entry.repeatedOmission && entry.unresolved && !entry.progressed));
+      assert.equal(work.comparison, undefined);
+      assert.equal(work.events.filter(e => e.source === "user").length, 0);
+      assert.throws(() => room.resume(ref(before)));
+      if (prior === "progress-pending") {
+        assert.equal(work.pending, "decision");
+        assert.match(work.question, /이견/);
+        assert.equal(snapshot.reapproval, undefined);
+      } else {
+        assert.ok(snapshot.reapproval);
+        assert.throws(() => room.resume(ref(work)), /재승인/);
+      }
+    }
+    await quiet();
+    assert.deepEqual(room.snapshot(), snapshot);
+    room.dispose();
+    measure();
+  }
+  if (!phase.startsWith("progress-")) return;
+  const { calls, status } = points[phase];
+  const room = new Session(({ current }) => {
+    if (current.status === status && current.calls === calls && !current.attempts.some(a => a.status === "reserved")) {
+      interrupt({ before: current, report: reviewProgress(current) });
+    }
+  }, 5, new SqliteStore(file(phase)));
+  if (phase === "progress-retry") {
+    room.create({ ...sample("project-a", "failure"), maxRounds: 2 });
+    for (let i = 0; i < 200 && room.snapshot().current.status !== "failed"; i++) await delay(10);
+    room.retry(ref(room.snapshot().current));
+  } else {
+    room.create({ ...sample("project-a", "conflict"), subject: "comparison", document: comparisonSource("comparison").binding,
+      request: "합성 문서 검토 반복", maxRounds: 2, sharing: defaultSharing("comparison") });
+  }
+  await delay(5000);
+  assert.fail("반복 검토 중단점 누락");
 }
 
 // 같은 작업을 독립 비교 → 수정 → 재검토 → 최종 확정 경계에서 연속으로 끊는다.
@@ -1134,6 +1208,7 @@ async function verifyRetry() {
 
 async function check() {
   await app.whenReady();
+  await progressRecovery();
   await comparisonRecovery();
   await comparisonFaultRecovery();
   await boundaryRecovery();

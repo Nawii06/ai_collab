@@ -325,6 +325,7 @@ async function testComparisons(win, read, wait, click, status, current) {
     return diff && ["제4항", "12일", "19일", "A1 2쪽", "B1 3쪽"].every(t => diff.innerText.includes(t)) &&
       document.querySelector(".outcome")?.innerText.includes("문서 비교 완료") &&
       document.querySelector(".comparison-added")?.innerText.includes("누락 보완 제4항") &&
+      document.querySelector("[data-testid=review-progress]")?.innerText.includes("진전 있음 · 실제 수정") &&
       document.querySelector(".feed [data-action=confirm]")?.innerText.includes("재검토 확인") &&
       document.querySelectorAll("[data-testid=independent-comparison]").length === 2 &&
       document.querySelectorAll("[data-testid=received-comparison]").length === 2 &&
@@ -368,6 +369,7 @@ async function testComparisons(win, read, wait, click, status, current) {
   await click("run");
   await status("completed");
   assert.ok(await read(() => document.querySelector(".agreement")?.innerText.includes("변경 없음")));
+  assert.ok(await read(() => document.querySelector("[data-testid=review-progress]")?.innerText.includes("기존 근거 재확인")));
   for (const [subject, scenario, message] of [
     ["comparison", "wrong", "검증 실패"], ["ambiguous", "normal", "기준일 미결"],
     ["semantic", "normal", "의미 해석 미결"],
@@ -375,6 +377,10 @@ async function testComparisons(win, read, wait, click, status, current) {
     await prepare(subject, "auto", scenario);
     await click("run");
     await status("waiting_decision");
+    if (scenario === "wrong") {
+      assert.ok(await read(() => document.querySelector("[data-testid=review-progress][data-round='0']")
+        ?.innerText.includes("독립 비교 · 진전 없음 · 동일 누락 · 검증 미결")));
+    }
     assert.ok(await read(message => document.querySelector("#approval")?.innerText.includes(message) &&
       !document.querySelector("[data-testid=decision-verified],.outcome,.agreement"), message), message);
     await click("stop");

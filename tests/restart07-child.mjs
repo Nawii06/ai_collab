@@ -11,7 +11,7 @@ const [, , stage, mode, inputDigest] = process.argv;
 const verify = mode === "verify";
 assert.ok(process.argv.length === 5 && (verify || mode === "interrupt"));
 assert.match(inputDigest, /^[a-f0-9]{64}$/);
-assert.match(stage, /^(control|decision-(pre|aggregate|wrong|late|cancel|lost|altered|writing|unacked|gap|dual|foreign)|compound-(isolation|quota|before-peer|during|concurrent|auth|final-share|final-auth|poststop)|observation-(grant|retry|result|meter)|prepare|enter|receive|settled|update|(before|after)-commit-(pass|fail)|claim-(failure|readonly|quarantine|replaced)|proof-(lost|changed|phase|pending|received)|transfer-((fail-|ack-)?(revoked|clock)|ack-fallback|final|begin|replace)|intent-(committed|failure)|reentrant-open|lease-other|blocked-commit|last-revoke|meter-copy|finalized-(revoked|nested)|observe-expired|other-open|previous-packet|replace-(enter|submit|settled)|nested-(enter|submit))$/);
+assert.match(stage, /^(control|settlement-(before|after)-(pending|debit|correction|conflict)|decision-(pre|aggregate|wrong|late|cancel|lost|altered|writing|unacked|gap|dual|foreign)|compound-(restore-(cli|sdk)-(enter|submit|receive|final|alarm)|isolation|quota|before-peer|during|concurrent|auth|final-share|final-auth|poststop|history-(held|negative|gap|restored)|final-history|selection-(key|source|payer|expiry|profile)|final-selection)|observation-(grant|retry|result|meter)|prepare|enter|receive|settled|update|(before|after)-commit-(pass|fail)|claim-(failure|readonly|quarantine|replaced)|proof-(lost|changed|phase|pending|received)|transfer-((fail-|ack-)?(revoked|clock)|ack-fallback|final|begin|replace)|intent-(committed|failure)|reentrant-open|lease-other|blocked-commit|last-revoke|meter-copy|finalized-(revoked|nested)|observe-expired|other-open|previous-packet|replace-(enter|submit|settled)|nested-(enter|submit))$/);
 const dir = process.cwd();
 assert.match(basename(dir), /^ai-collab-07-[a-z0-9]{6}$/i);
 const study = resolve(import.meta.dirname, "../research-dist");
@@ -32,7 +32,7 @@ if (verify && stage !== "control") {
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1);
 } else assert.equal(lstatSync(file, { throwIfNoEntry: false }), undefined);
 
-// 빌드가 고정한 현재 입력과 22개 출력의 결합 지문을 확인한 뒤 그 바이트만 사용한다.
+// 빌드가 고정한 현재 입력과 24개 출력의 결합 지문을 확인한 뒤 그 바이트만 사용한다.
 // 잘못된 버전이나 혼합 빌드를 검출한다. 제3자의 서명 또는 실제 실행 허가를 뜻하지 않는다.
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const modules = new Map();
@@ -58,7 +58,7 @@ for (const folder of folders) {
     modules.set(pathToFileURL(path).href, text);
   }
 }
-assert.equal(modules.size, 22);
+assert.equal(modules.size, 24);
 assert.equal(stamps.size, 1);
 function matchesBuild(digest) {
   return stamps.has(sha(JSON.stringify([digest, ...names])));
@@ -333,19 +333,54 @@ async function compound() {
   const { runCompoundTrial } = await import("../research-dist/qualification/compound.js");
   const { prepareRecordedSimulation } = await import("../research-dist/qualification/trial.js");
   const journal = verify ? new ResearchJournal(db, "restore") : new ResearchJournal(db);
-  const sdk = ["compound-isolation", "compound-concurrent", "compound-during", "compound-final-auth"].includes(stage);
+  const restoration = /^compound-restore-(cli|sdk)-(enter|submit|receive|final|alarm)$/.exec(stage);
+  const boundary = restoration?.[2];
+  const transient = {
+    enter: ["codex.enter", "claude", "identity", "session", "expired"],
+    submit: ["claude.submit", "claude", "selection", "payer", "api"],
+    receive: ["claude.receive", "codex", "billing", "charged", 1],
+    final: ["codex.settled", "claude", "selection", "billingSource", "organization"],
+    alarm: ["claude.submit", "claude", "alarms", "claude", restoration?.[1] === "sdk"
+      ? { kind: "message", message: { type: "rate_limit_event", rate_limit_info: { errorCode: "credits_required" } } }
+      : { type: "auth_error" }],
+  }[boundary];
+  const sdk = restoration?.[1] === "sdk" || ["compound-isolation", "compound-concurrent", "compound-during", "compound-final-auth",
+    "compound-history-negative", "compound-history-restored", "compound-final-history",
+    "compound-selection-source", "compound-selection-payer", "compound-final-selection"].includes(stage);
   const origin = sdk ? "codex-app-server" : "codex-cli";
   const peer = sdk ? "claude-sdk" : "claude-cli";
-  const final = stage.startsWith("compound-final-");
+  const final = stage.startsWith("compound-final-") || boundary === "final";
   const late = stage === "compound-poststop";
+  const historyFault = {
+    "compound-history-held": ["codex.enter", "history.held"],
+    "compound-history-negative": ["claude.submit", "history.negative"],
+    "compound-history-gap": ["claude.receive", "history.gap"],
+    "compound-history-restored": ["claude.receive", "history.negative"],
+    "compound-final-history": ["codex.settled", "history.reset"],
+  }[stage];
+  const selectionFault = {
+    "compound-selection-key": ["codex.enter", "runtime.selection.credential", "fail"],
+    "compound-selection-source": ["codex.enter", "runtime.selection.authSource", "unknown"],
+    "compound-selection-payer": ["claude.submit", "runtime.selection.payer", "fail"],
+    "compound-selection-expiry": ["claude.submit", "runtime.identity.session", "fail"],
+    "compound-selection-profile": ["claude.receive", "runtime.selection.profile", "fail"],
+    "compound-final-selection": ["codex.settled", "runtime.selection.billingSource", "unknown"],
+  }[stage];
   const freeze = final || stage === "compound-during" ? "IN_FLIGHT" :
-    stage === "compound-concurrent" || late ? "FAIL" : "BLOCKED";
+    stage === "compound-concurrent" || late || boundary === "receive" ? "FAIL" : "BLOCKED";
   const expected = [{ route: origin, attempt: 1, outcome: freeze }];
   if (verify) {
     assert.deepEqual(journal.inspect(), expected);
     const audit = journal.audit();
     assert.equal(audit.freeze, freeze);
     assert.equal(audit.proofs.length, freeze === "IN_FLIGHT" ? 0 : 1);
+    if ((selectionFault || transient) && !final) {
+      // 본 원장은 바깥 대역만 기록한다. 상대 대역의 송신 유무는 부모가 총계로 따로 검증한다.
+      const opened = (selectionFault ?? transient)[0] === "codex.enter" ? 0 : 1;
+      assert.deepEqual(JSON.parse(db.prepare("SELECT phase FROM research_proofs").get().phase),
+        { created: opened, sent: opened, received: 0, stopped: true });
+    }
+    if (boundary === "receive") assert.equal(audit.proofs[0].billing, "FAIL");
     if (late) {
       assert.deepEqual(audit.proofs, [{ ...expected[0], response: "NOT_RUN", terminal: "NOT_RUN",
         verification: "NOT_RUN", exit: "FAIL", cleanup: "FAIL", billing: "FAIL" }]);
@@ -364,7 +399,32 @@ async function compound() {
     assert.deepEqual(counts(), none);
     return;
   }
-  let writing = false;
+  let writing = false, injectedHistory = false, restoredWindow = false;
+  let restoreOriginal, restoredAt;
+  // 계정 관측은 각 검사마다 새 표본으로 발행한다. 종료 중 새 창이 열려도 앞선 중단은 유지한다.
+  function history(at, next) {
+    const sample = { source: "synthetic/account-history/1", channel: origin, attempt: 1,
+      sequence: next, at: next, window: 1, postedWindow: null, basis: "remaining",
+      percent: 80, unit: "credit", balance: "0", autoReload: false };
+    if (transient) {
+      if (restoreOriginal) {
+        restoreOriginal();
+        restoredAt = at;
+        restoreOriginal = undefined;
+      }
+    } else if (injectedHistory && stage === "compound-history-restored") {
+      sample.window = 2;
+      sample.percent = 100;
+      restoredWindow = true;
+    } else if (!injectedHistory && at === historyFault[0] && (!final || writing)) {
+      injectedHistory = true;
+      if (stage === "compound-history-held") sample.balance = "1.25";
+      else if (stage === "compound-history-gap") sample.sequence++;
+      else if (final) sample.window = 2;
+      else sample.balance = "-0.25";
+    }
+    return sample;
+  }
   if (final) {
     db.function("withdraw", () => { writing = true; return 0; });
     db.exec("CREATE TEMP TRIGGER last_check AFTER INSERT ON research_finalized WHEN NEW.outcome='PASS' " +
@@ -372,8 +432,32 @@ async function compound() {
   }
   const result = runCompoundTrial(origin, peer, 1, {
     journal,
+    ...(historyFault || transient ? { history } : {}),
     close: stage === "compound-concurrent" || late ? { codex: { exitCode: 1, cleaned: false } } : {},
     inject(at, f) {
+      // 첫 위험과 같은 검사에서 정상 이력을 조회하며 해당 객체의 값만 한 번 되돌린다.
+      if (transient && !restoreOriginal && !restoredAt && at === transient[0] && (!final || writing)) {
+        const [, owner, group, key, risk] = transient;
+        const original = group === "alarms" ? f.alarms : f[owner].runtime[group];
+        const before = original[key];
+        original[key] = risk;
+        restoreOriginal = () => {
+          assert.equal(original[key], risk);
+          original[key] = before;
+        };
+      }
+      if (selectionFault && at === selectionFault[0] && (!final || writing)) {
+        const { selection, identity } = f.claude.runtime;
+        if (stage === "compound-selection-key") selection.credential = "api-key";
+        if (stage === "compound-selection-source") delete selection.authSource;
+        if (stage === "compound-selection-payer") selection.payer = "organization";
+        if (stage === "compound-selection-expiry") {
+          identity.session = "expired";
+          selection.credential = "console";
+        }
+        if (stage === "compound-selection-profile") selection.profile = "other";
+        if (stage === "compound-final-selection") selection.billingSource = "unknown";
+      }
       if (late && at === "claude.receive") f.sharing.toClaude.user.state = "revoked";
       if (late && at === "codex.settled") f.codex.runtime.billing.charged = 1;
       if (stage === "compound-isolation" && at === "codex.prepare") {
@@ -396,13 +480,15 @@ async function compound() {
         f.claude.runtime.identity.fallback = "organization";
         f.codex.runtime.identity.subject = "other";
       }
-      if (writing && at === "codex.settled") {
+      if (!historyFault && !selectionFault && !transient && writing && at === "codex.settled") {
         if (stage === "compound-final-share") f.sharing.toCodex.receiver.state = "revoked";
         else f.claude.research.authentication.state = "revoked";
       }
     },
   });
-  const cause = {
+  const restoredCause = boundary === "alarm" ? (sdk ? "event.credits_required" : "event.auth_error") :
+    transient && "runtime." + transient[2] + "." + transient[3];
+  const cause = restoredCause ?? historyFault?.[1] ?? selectionFault?.[1] ?? {
     "compound-isolation": "runtime.product.effectiveProfiles", "compound-quota": "runtime.billing.weekly",
     "compound-before-peer": "requests.extra", "compound-concurrent": "event.retry",
     "compound-auth": "runtime.identity.session", "compound-final-share": "sharing.toCodex.receiver",
@@ -410,6 +496,35 @@ async function compound() {
     "compound-poststop": "sharing.toClaude.user",
   }[stage];
   assert.deepEqual([result.status, result.firstRisk?.field, result.forwarded, writing], ["BLOCKED", cause, 0, final]);
+  if (transient) {
+    const [at, owner] = transient;
+    assert.equal(restoredAt, at);
+    assert.deepEqual(result.firstRisk, { owner, at, field: cause, state: "fail" });
+    assert.equal(result.history.firstRisk, null);
+    if (at.startsWith("claude.")) assert.ok(result.codex.aborted && result.claude.aborted);
+    if (at === "claude.submit") assert.deepEqual([result.codex.sent, result.claude.sent], [1, 0]);
+    if (boundary === "receive") assert.equal(result.codex.billing, "FAIL");
+  }
+  if (selectionFault) {
+    const [at, field, state] = selectionFault;
+    assert.deepEqual(result.firstRisk, { owner: "claude", at, field, state });
+    if (at.startsWith("claude.")) assert.ok(result.codex.aborted && result.claude.aborted);
+    if (at === "claude.submit") assert.deepEqual([result.codex.sent, result.claude.sent], [1, 0]);
+    if (stage === "compound-selection-expiry") {
+      assert.ok(result.risks.some(r => r.owner === "claude" && r.at === at &&
+        r.field === "runtime.selection.credential" && r.state === "fail"));
+    }
+  }
+  if (historyFault) {
+    assert.equal(injectedHistory, true);
+    assert.equal(result.firstRisk.at, historyFault[0]);
+    assert.equal("history." + result.history.firstRisk, cause);
+    assert.deepEqual([result.history.state, result.history.attribution, result.history.settlement],
+      ["blocked", "unknown", "unverified"]);
+    assert.equal(restoredWindow, stage === "compound-history-restored");
+    if (restoredWindow) assert.equal(result.history.resets, 1);
+    if (historyFault[0].startsWith("claude.")) assert.ok(result.codex.aborted && result.claude.aborted);
+  }
   if (late || ["compound-before-peer", "compound-auth", "compound-concurrent"].includes(stage)) {
     assert.ok(result.codex.aborted && result.claude.aborted);
   }
@@ -427,6 +542,76 @@ async function compound() {
   assert.deepEqual(journal.inspect(), expected);
   assert.equal(db.isTransaction, false);
   ready();
+}
+
+// 정산 수신은 모델 재실행과 분리한다. 같은 판본 충돌은 두 번째 기록의 COMMIT만 중단한다.
+async function settlement() {
+  const { ResearchJournal } = await import("../research-dist/qualification/journal.js");
+  const { prepareRecordedSimulation } = await import("../research-dist/qualification/trial.js");
+  const [, boundary, kind] = stage.split("-");
+  const route = "codex-cli", attempt = 1;
+  const pending = kind === "pending" || kind === "debit";
+  const original = pending ? "BLOCKED" : "PASS";
+  const conflict = kind === "conflict";
+  const total = conflict ? 2 : 1;
+  const journal = verify ? new ResearchJournal(db, "restore") : new ResearchJournal(db);
+  const adjustmentCount = () => db.prepare("SELECT count(*) AS n FROM main.research_adjustments").get().n;
+  function checkRecord(remaining) {
+    const audit = journal.audit();
+    const billing = remaining ? original : kind === "pending" ? "BLOCKED" : "FAIL";
+    assert.equal(audit.freeze, remaining ? "BLOCKED" : billing);
+    assert.deepEqual(journal.inspect(), [{ route, attempt, outcome: original }]);
+    assert.deepEqual(audit.proofs, [{ route, attempt, outcome: original, response: "PASS", terminal: "PASS",
+      exit: "PASS", cleanup: "PASS", verification: "PASS", billing: original }]);
+    const records = journal.settlements();
+    assert.equal(records.length, 1);
+    const [record] = records;
+    assert.deepEqual([record.original, record.billing, record.conflict, record.remaining],
+      [original, billing, conflict && remaining === 0, remaining]);
+    assert.ok(Array.isArray(record.events));
+    assert.deepEqual([record.events.length, adjustmentCount(), db.isTransaction], [total - remaining, total - remaining, false]);
+    return records;
+  }
+  function checkFrozen(remaining) {
+    const records = checkRecord(remaining);
+    const routes = [route, "codex-cli", "codex-app-server", "claude-cli", "claude-sdk"];
+    for (const [i, candidate] of routes.entries()) {
+      const provider = candidate.startsWith("codex") ? "codex" : "claude";
+      const result = prepareRecordedSimulation(candidate, i + 1, journal)(memoryPort(provider, i + 1, candidate));
+      assert.deepEqual([result.firstStop, result.result, result.created, result.sent], ["journal", null, 0, 0]);
+    }
+    assert.deepEqual(checkRecord(remaining), records);
+    assert.deepEqual(counts(), none);
+    return records[0].events;
+  }
+  if (verify) {
+    if (boundary === "before") {
+      const prior = checkFrozen(1);
+      // 중단된 한 건만 명시적으로 반영한다. 재시작 자체로는 미반영 건을 소비하지 않는다.
+      journal.advanceSettlement(route, attempt);
+      assert.deepEqual(checkFrozen(0).slice(0, -1), prior);
+    } else checkFrozen(0);
+    return;
+  }
+  const settled = { revision: 1, replaces: 0, state: "settled", charge: null };
+  const deliveries = kind === "pending" ? [{ ...settled, state: "pending" }] :
+    [...(conflict ? [settled] : []), { ...settled, charge: "debit" }];
+  const result = prepareRecordedSimulation(route, attempt, journal)(
+    memoryPort("codex", attempt, route, { settlement: { pending, deliveries } }));
+  assert.deepEqual([result.status, result.billing, ...counts()], [original, original, 1, 1, 1]);
+  if (conflict) journal.advanceSettlement(route, attempt);
+  checkRecord(1);
+  const exec = db.exec.bind(db);
+  db.exec = sql => {
+    if (sql !== "COMMIT" || adjustmentCount() !== total) return exec(sql);
+    assert.equal(db.isTransaction, true);
+    if (boundary === "before") ready();
+    exec(sql);
+    assert.deepEqual([db.isTransaction, adjustmentCount()], [false, total]);
+    ready();
+  };
+  journal.advanceSettlement(route, attempt);
+  assert.fail("정산 기록 COMMIT 중단 지점 누락");
 }
 
 // 네 경로의 판정이 실제 디스크 복구 후에도 같은 시도와 같은 단계에 귀속되는지 확인한다.
@@ -904,6 +1089,7 @@ if (stage === "control") {
   try {
     if (stage.startsWith("transfer-")) await transfer();
     else if (stage.startsWith("compound-")) await compound();
+    else if (stage.startsWith("settlement-")) await settlement();
     else if (stage.startsWith("decision-")) await decision();
     else await simulation();
   } finally { db.close(); }

@@ -4,5 +4,5 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src/demo.ts", "src/handoff-demo.ts", "src/check-live.ts", "src/main/index.ts", "src/preload/index.cts"]
+  "include": ["src/demo.ts", "src/handoff-demo.ts", "src/check-live.ts", "src/main/index.ts", "src/preload/index.cts", "src/core/review-progress.ts"]
 }

@@ -16,7 +16,7 @@ const shared = ["core/budget", "core/contracts", "providers/local-policy", "prov
   "providers/mock-protocol", "providers/mock-records"];
 const names = [...shared, ...["billing", "diagnose", "journal", "memory", "observation", "observed-events",
   "observed-usage", "policy", "protocol", "records", "research", "routes", "transfer", "trial", "runtime",
-  "compound"].map(file => "qualification/" + file)];
+  "compound", "usage-history", "settlement"].map(file => "qualification/" + file)];
 const inputs = ["tsconfig.json", "package.json", "package-lock.json", build, entry,
   ...names.map(name => "src/" + name + ".ts")].sort();
 const outputs = names.map(name => name + ".js").sort();
@@ -72,7 +72,9 @@ try {
     stale();
     run(source, 0, /소스 직접 진단 · 연구 산출물 최신성 미판정/);
   });
-  for (const path of ["src/core/budget.ts", "tsconfig.json", "package.json", "package-lock.json", build, entry]) {
+  for (const path of ["src/core/budget.ts", "src/qualification/usage-history.ts", "src/qualification/runtime.ts",
+    "src/qualification/settlement.ts",
+    "tsconfig.json", "package.json", "package-lock.json", build, entry]) {
     change(path, read(path) + "\n", stale);
   }
   // 단일 파일 해시를 다시 쓴 변경본과 다른 빌드에서 가져온 온전한 파일도 거절한다.
@@ -85,7 +87,7 @@ try {
   create("research-dist/unknown.js", "export {};\n");
   reject();
   assert.deepEqual(outputImage(), frozen);
-  console.log("07-2 최신성 PASS · 일치 2회 · 입력 변경 7종 · 산출물 이상 4종 · 단독 및 추가 인수 거절 · 소스판 분리");
+  console.log("07-2 최신성 PASS · 일치 2회 · 입력 변경 10종 · 산출물 이상 4종 · 단독 및 추가 인수 거절 · 소스판 분리");
 } finally {
   const current = lstatSync(dir, { bigint: true });
   assert.ok(/^ai-collab-current-[a-z0-9]{6}$/i.test(basename(dir)) &&

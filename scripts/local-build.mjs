@@ -8,7 +8,7 @@ const expected = new Set([
   "renderer/index.html", "renderer/style.css", "renderer/app.js",
   "storage/copies.js", "core/tools.js", "main/tools.js", "main/tool-ipc.js",
   "tools/files.js", "tools/formats.js", "tools/connectors.js", "tools/workspace.js",
-  ...["budget", "collaboration", "comparison", "contracts", "handoff", "manual", "room", "room-state", "task"].map(n => "core/" + n + ".js"),
+  ...["budget", "collaboration", "comparison", "contracts", "handoff", "manual", "review-progress", "room", "room-state", "task"].map(n => "core/" + n + ".js"),
   ...["index", "ipc", "manual", "session", "window"].map(n => "main/" + n + ".js"),
   ...["handoff", "local-policy", "mock", "room-mock", "mock-process", "stream", "stream-contract", "failure", "codex-stderr",
     "claude-plugins", "claude-startup", "claude-subtype", "pair-policy", "mock-policy", "mock-protocol", "mock-records"].map(n => "providers/" + n + ".js"),

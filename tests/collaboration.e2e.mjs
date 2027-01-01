@@ -88,6 +88,7 @@ async function inspectRoom(web, capture) {
         document.querySelector("[data-testid=overlap]").innerText.includes("모의 동시 실행 확인") &&
         document.querySelector(".outcome [data-testid=parallel-result]").innerText.includes("모의 동시 실행 확인") &&
         document.querySelector("[data-testid=review-result]").innerText.includes("재검토 일치") &&
+        document.querySelector("[data-testid=review-progress]")?.innerText.includes("실제 수정") &&
         document.querySelector("[data-panel=codex] [data-testid=verified-response]").innerText.includes("재검토 확인") &&
         document.querySelector("[data-panel=claude] [data-testid=verified-response]").innerText.includes("검토 반영") &&
         !document.querySelector("#approval");
@@ -272,6 +273,12 @@ async function inspectRoom(web, capture) {
   assert.equal(conflict.calls, 6);
   assert.equal(conflict.rounds, 2);
   assert.match(conflict.question, /9명 · 18,000,000원/);
+  assert.ok(await read(() => {
+    const notes = [...document.querySelectorAll(".feed [data-testid=review-progress]")];
+    return notes.length === 2 && notes[0].innerText.includes("표현만 바뀐 지적") &&
+      notes.every((note, i) => note.dataset.round === String(i + 1) &&
+        note.innerText.includes("진전 없음") && note.innerText.includes("미해결 이견"));
+  }), "이견 2회와 시도 6건을 별도 표시");
   assert.ok(await read(() => {
     const limits = document.querySelector("[data-testid=limits]").innerText;
     return limits.includes("재검토 2/2") && limits.includes("6/6") && !!document.querySelector(".feed .objection") &&

@@ -4,7 +4,8 @@ import { assess, targetFor, type Reason, type Target } from "./policy.ts";
 import { data, matches, record, type Row } from "./records.ts";
 import { createExecutionProtocol, isExecution, requestFor, type Execution } from "./protocol.ts";
 import { assertObservationSafe, issueForTrial, ResearchJournal, type Lease, type Marks, type Phase } from "./journal.ts";
-import { cancellationFor, registeredPort, closedReceipt } from "./memory.ts";
+import { cancellationFor, registeredPort, closedReceipt, issuedSettlement } from "./memory.ts";
+import type { Schedule } from "./settlement.ts";
 import { routeInfo, type ResearchRoute } from "./routes.ts";
 
 export type Checkpoint = "prepare" | "reserve" | "enter" | "submit" | "receive" | "finish" | "close" | "immediate" | "settled";
@@ -21,7 +22,7 @@ export function takeOpenGrant(binding: Execution, signal: AbortSignal) {
 // 실패와 중단도 실제 시도의 판정 원본·단계·소유자에 결속한다.
 const completions = new WeakMap<Lease, {
   outcome: Outcome; marks: Marks; finalCheck: () => boolean; binding: Execution; request: symbol; phase: Phase;
-  signal: AbortSignal;
+  signal: AbortSignal; schedule: Schedule | undefined;
 }>();
 export function authorizedOutcome(lease: Lease, outcome: Outcome, evidence: Marks, check: unknown,
   binding: unknown, request: symbol) {
@@ -29,7 +30,7 @@ export function authorizedOutcome(lease: Lease, outcome: Outcome, evidence: Mark
   completions.delete(lease);
   if (!grant || grant.outcome !== outcome || grant.marks !== evidence || grant.finalCheck !== check ||
       grant.binding !== binding || grant.request !== request) return;
-  return { phase: grant.phase, signal: grant.signal };
+  return { phase: grant.phase, signal: grant.signal, schedule: grant.schedule };
 }
 
 export interface MemoryPort {
@@ -163,7 +164,8 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
   }
 
   function evaluate(observation: unknown, now: number) {
-    const checked = assess(target, observation, now, pinned);
+    // 승인 대상과 값이 같아도 다른 대역의 선택 표본은 사용할 수 없다.
+    const checked = assess(target, observation, now, pinned, { target: binding.target, originals });
     if (sent) captureCharges(binding, observation, checked.reasons, originals);
     return checked;
   }
@@ -376,9 +378,14 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
       stop("billing");
     }
   }
+  let schedule: Schedule | undefined;
   if (before && sent) {
-    usage = reconcile(before, readAfter("immediate"), readAfter("final"), runner && closedReceipt(runner));
+    const immediate = readAfter("immediate"), final = readAfter("final");
+    const receipt = runner && closedReceipt(runner);
+    usage = reconcile(before, immediate, final, receipt);
+    schedule = issuedSettlement(before, immediate, final, receipt);
     includeCharges();
+    if (schedule && chargeEvidence(binding).unknown) schedule = Object.freeze({ ...schedule, uncertain: true });
     if (usage.status !== "PASS") stop("billing", usage.status === "FAIL");
   }
   const billing = usage?.status ?? "NOT_RUN";
@@ -393,7 +400,7 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
     };
     try {
       const phase = Object.freeze({ created, sent, received, stopped: !!firstStop });
-      completions.set(lease, { outcome, marks, finalCheck, binding, request, phase, signal: controller.signal });
+      completions.set(lease, { outcome, marks, finalCheck, binding, request, phase, signal: controller.signal, schedule });
       lease.finish(outcome, marks, finalCheck);
       if (completions.has(lease)) journalStop();
       if (controller.signal.aborted) passed = false;

@@ -5,6 +5,7 @@ import { actualRoute, routeIds } from "./routes.ts";
 import { prepareTransfer, syntheticTransfer } from "./transfer.ts";
 import { createObservation } from "./observation.ts";
 import { runCompoundTrial } from "./compound.ts";
+import { createUsageHistory } from "./usage-history.ts";
 
 export function diagnose(args: readonly string[]) {
   if (args.length) return { exitCode: 1, text: "무전송 진단은 인수·파일·실행 요청을 받지 않습니다." };
@@ -80,6 +81,44 @@ export function diagnose(args: readonly string[]) {
   lines.push("C-2 복합 위험 · 잔액 발생·인증 만료·공유 철회 동시 감지, 양쪽 중단 및 전달 0건 " +
     (halted ? "통과" : "실패"));
   ok &&= halted;
+  const account = createUsageHistory("codex-app-server", 1);
+  const initial = { source: "synthetic/account-history/1", channel: "codex-app-server", attempt: 1,
+    sequence: 1, at: 1, window: 1, postedWindow: null, basis: "remaining", percent: 80,
+    unit: "credit", balance: "1.25", autoReload: false };
+  account.receive(initial);
+  account.receive({ ...initial, sequence: 2, at: 2, percent: 79, balance: "1" });
+  account.receive({ ...initial, sequence: 3, at: 3, window: 2, percent: 100, balance: "1" });
+  const report = account.receive({ ...initial, sequence: 4, at: 4, window: 2, postedWindow: 1,
+    percent: 100, balance: "0.75" });
+  const safe = report.firstRisk === "held" && report.concurrentDrops === 1 && report.afterResetDrops === 1 &&
+    report.priorWindowDrops === 1 && report.attribution === "unknown" && report.settlement === "unverified";
+  lines.push("C-2 합성 계정 이력 · 보유분·동시 감소·초기화 뒤 이전 창 반영 감지 " +
+    (safe ? "통과" : "실패") + " · 개별 차감 귀속 및 정산 미확인");
+  ok &&= safe;
+  const delayed = prepareSimulation("codex", 1, "codex-cli")(memoryPort("codex", 1, "codex-cli", {
+    settlement: { pending: true, deliveries: [] },
+  }));
+  const deferred = delayed.status === "BLOCKED" && delayed.billing === "BLOCKED" && delayed.exit === "PASS" &&
+    delayed.response === "PASS" && delayed.verification === "PASS" && delayed.sent === 1 && !delayed.result;
+  lines.push("C-2 합성 정산 · 정상 종료와 검산 뒤에도 미반영 시 " + (deferred ? "최종 보류 · 재송신 0건" : "검사 실패"));
+  ok &&= deferred;
+  for (const channel of ["claude-cli", "claude-sdk"] as const) {
+    // 구독 로그인과 한도 표시는 정상으로 두고 실행 계층의 선택만 어긋나게 한다.
+    const conflict = runCompoundTrial("codex-cli", channel, 1, {
+      inject(at, sample) {
+        if (at !== "codex.prepare") return;
+        const selection = sample.claude.runtime.selection!;
+        selection.credential = "api-key";
+        selection.payer = "organization";
+      },
+    });
+    const denied = conflict.status === "BLOCKED" && conflict.firstRisk?.field === "runtime.selection.credential" &&
+      conflict.risks.some(r => r.field === "runtime.selection.payer") &&
+      conflict.codex.created + conflict.claude.created + conflict.codex.sent + conflict.claude.sent === 0;
+    lines.push("C-2 합성 " + channel + " · 구독 로그인 중 키 우선·조직 청구 충돌 " +
+      (denied ? "차단 · 양쪽 생성·송신 0건" : "검사 실패"));
+    ok &&= denied;
+  }
   lines.push("대역 이력은 이 앱의 메모리에서만 처리합니다. 공식 도구·서비스의 저장·삭제 여부는 미확인입니다.",
     "일반 빌드와 실연동 잠금은 유지됩니다.");
   return { exitCode: ok ? 0 : 1, text: lines.join("\n") };
