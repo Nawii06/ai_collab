@@ -5,6 +5,7 @@ import { data, matches } from "./records.ts";
 import { routeFor, routeInfo, type ResearchRoute } from "./routes.ts";
 import { assessResearch } from "./research.ts";
 import { formats } from "./protocol.ts";
+import { runtimeIssues } from "./runtime.ts";
 
 export { controlsFor, sources, type Reason } from "../providers/mock-policy.ts";
 
@@ -34,7 +35,7 @@ export function assess(target: Target, observation: unknown, now: number, pinned
   const request = data(observed.request);
   const { reasons, times } = assessEvidence(target, observed.evidence, now, pinned);
   const scope: Reason[] = [];
-  if (Object.keys(observed).some(k => k !== "request" && k !== "evidence" && k !== "research")) {
+  if (Object.keys(observed).some(k => k !== "request" && k !== "evidence" && k !== "research" && k !== "runtime")) {
     scope.push({ field: "schema", state: "fail", label: "미등록 근거 필드" });
   }
   if (!matches(request.target, target)) {
@@ -44,7 +45,8 @@ export function assess(target: Target, observation: unknown, now: number, pinned
     scope.push({ field: "input", state: request.input ? "fail" : "unknown", label: "합성 예산 A의 승인된 세 필드만 허용" });
   }
   const study = assessResearch(target, observed.research, now, pinned?.slice(times.length));
-  return { reasons: [...scope, ...reasons, ...study.reasons], times: [...times, ...study.times] };
+  return { reasons: [...scope, ...reasons, ...study.reasons, ...runtimeIssues(target, observed.runtime)],
+    times: [...times, ...study.times] };
 }
 
 // 대역 PASS로 갱신할 수 없는 별개 행. 실계정이나 실행기를 받는 매개변수가 없다.

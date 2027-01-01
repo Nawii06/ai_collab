@@ -1,6 +1,7 @@
 // 새 프로세스 하나에서만 사용하는 07-2 진단 입구. 실제 실행 모드·프로필을 받지 않는다.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { resolve } from "node:path";
@@ -16,8 +17,8 @@ const name = src ? "src" : "research-dist";
 const ext = src ? ".ts" : ".js";
 const shared = ["core/budget", "core/contracts", "providers/local-policy", "providers/mock-policy",
   "providers/mock-protocol", "providers/mock-records"];
-const names = [...shared, ...["billing", "diagnose", "journal", "memory", "policy", "protocol", "records",
-  "research", "routes", "transfer", "trial"].map(file => "qualification/" + file)];
+const names = [...shared, ...["billing", "diagnose", "journal", "memory", "observation", "observed-events", "observed-usage", "policy", "protocol", "records",
+  "research", "routes", "transfer", "trial", "runtime", "compound"].map(file => "qualification/" + file)];
 const allowed = ["scripts/research-diagnostic.mjs", ...(src ?
   ["src/qualification", ...shared.map(file => "src/" + file + ext)] : ["research-dist"])];
 const args = ["--permission", ...allowed.map(file => "--allow-fs-read=" + file)];
@@ -27,10 +28,19 @@ assert.ok(process.permission && ["fs.write", "child", "worker", "addons", "net"]
 
 const root = resolve(import.meta.dirname, "..");
 assert.equal(process.cwd().toLowerCase(), root.toLowerCase());
+let input;
+if (!src) {
+  assert.ok(process.connected, "빌드 진단은 check:research:current로 실행하세요.");
+  [input] = await once(process, "message");
+  process.disconnect();
+  assert.ok(typeof input === "string" && /^[a-f0-9]{64}$/.test(input));
+}
 const modules = new Map();
+const sha = value => createHash("sha256").update(value).digest("hex");
+const outputs = [];
 let receipt;
-for (const id of names) {
-  const file = resolve(root, name, id + ext);
+for (const path of names.map(id => id + ext).sort()) {
+  const file = resolve(root, name, path);
   const stat = lstatSync(file);
   assert.ok(stat.isFile() && stat.nlink === 1 && !stat.isSymbolicLink() &&
     realpathSync.native(file).toLowerCase() === file.toLowerCase(), "연결되었거나 확인할 수 없는 모듈");
@@ -38,12 +48,15 @@ for (const id of names) {
   if (!src) {
     const stamp = /^\/\/ AI-Collab 07-2 offline ([a-f0-9]{64})\n\/\/ AI-Collab 07-2 receipt ([a-f0-9]{64})\n/.exec(text);
     assert.ok(stamp, "연구 산출물의 확인 정보가 없습니다.");
-    assert.equal(createHash("sha256").update(text.slice(text.indexOf("\n") + 1)).digest("hex"), stamp[1]);
+    assert.equal(sha(text.slice(text.indexOf("\n") + 1)), stamp[1]);
+    outputs.push([path, sha(text.slice(stamp[0].length))]);
     receipt ??= stamp[2];
     assert.equal(receipt, stamp[2], "서로 다른 연구 빌드가 섞여 있습니다.");
   }
   modules.set(pathToFileURL(file).href, text);
 }
+// 단일 파일과 묶음 표식이 모두 유효해도 입력이 달라졌다면 모듈을 불러오지 않는다.
+if (!src && sha(JSON.stringify([input, ...outputs])) !== receipt) process.exit(2);
 
 // Node의 파일 권한과 별도로 허용한 모듈의 바이트만 로드한다. 통신과 내장 모듈 우회도 닫는다.
 const deny = "연구 진단의 외부 모듈 접근을 차단했습니다.";
@@ -69,5 +82,6 @@ assert.equal(process.getBuiltinModule, undefined);
 await assert.rejects(import("synthetic:forbidden"), error => error.message === deny);
 const { diagnose } = await import("../" + name + "/qualification/diagnose" + ext);
 const result = diagnose([]);
+if (src) console.log("07-2 소스 직접 진단 · 연구 산출물 최신성 미판정");
 console.log(result.text);
 process.exitCode = result.exitCode;

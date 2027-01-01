@@ -68,9 +68,15 @@ function check(ok: unknown): asserts ok {
 
 // 연구 전용 주입 연결에서만 사용한다. SQLite C API의 고정 authorizer 값으로
 // 읽기 쿼리와 원장 집계만 허용한다. 실제 DB 모듈은 연구 빌드에 포함하지 않는다.
-const sql = { allow: 0, deny: 1, pragma: 19, read: 20, select: 21, transaction: 22, fn: 31, savepoint: 32 };
+const sql = { allow: 0, deny: 1, insert: 18, pragma: 19, read: 20, select: 21, transaction: 22, update: 23, fn: 31, savepoint: 32 };
 const compromised = new WeakSet<JournalDb>();
-const owners = new WeakMap<JournalDb, { verify(): void; restore(): void }>();
+const owners = new WeakMap<JournalDb, {
+  verify(): void; restore(): void;
+  acknowledge(event: Entry, generation: number, confirm: () => boolean): void;
+}>();
+// 전용 연결에서도 최종 판정 작성은 원장의 단일 INSERT 문에만 허용한다.
+const confirming = new WeakSet<JournalDb>();
+const committingProof = new WeakMap<JournalDb, () => boolean>();
 
 // SQLite에서 이전 authorizer를 돌려받을 수 없다. 타인 소유 연결은 인수하지 않고
 // 시험에서 직접 생성하는 새 연결에만 소유 확인용 권한 함수를 처음부터 설치한다.
@@ -80,14 +86,45 @@ export function dedicatedDatabase<A extends unknown[], T extends JournalDb>(Base
       const db = new ctor(...args);
       check(!owners.has(db) && typeof db.setAuthorizer === "function");
       const set = db.setAuthorizer;
+      const prepare = db.prepare.bind(db);
+      let acknowledging = false;
       let selects = 0;
-      const owner = (code: number) => {
+      const owner = (code: number, name: string | null, column: string | null) => {
         if (code === sql.select) selects++;
+        if (name === "research_finalized") {
+          if (code === sql.insert && !confirming.delete(db)) return sql.deny;
+          if (code === sql.update && column === "verdict") return sql.deny;
+        }
+        if (name === "research_success") {
+          if (code === sql.insert) {
+            if (!acknowledging) return sql.deny;
+            acknowledging = false;
+          }
+          if (code === sql.update || code === 9 /* SQLITE_DELETE */) return sql.deny;
+        }
+        // SQL 실행 직전에 발생한 취소까지 반영한다. 이 콜백에서는 DB를 다시 열지 않는다.
+        if (code === sql.transaction && name === "COMMIT" && committingProof.get(db)?.() === false) return sql.deny;
         return sql.allow;
       };
       const restore = () => set.call(db, owner);
       restore();
-      owners.set(db, { restore, verify() {
+      owners.set(db, { restore, acknowledge(event, generation, confirm) {
+        // 본 COMMIT 반환과 취소 확인이 끝난 뒤 전용 연결에서만 한 문장으로 수신을 확정한다.
+        // 승인과 쓰기 사이에 주입된 JS 콜백이나 SQL 트리거를 실행하지 않는다.
+        check(!db.isTransaction && !acknowledging && event.outcome === "PASS");
+        acknowledging = true;
+        try {
+          const statement = prepare(`INSERT INTO main.research_success(route,attempt)
+            SELECT route,attempt FROM main.research_guard
+            WHERE id=1 AND route=? AND attempt=? AND outcome='PASS'
+              AND EXISTS(SELECT 1 FROM main.research_session WHERE id=1 AND generation=? AND quarantined=0)
+              AND NOT EXISTS(SELECT 1 FROM main.research_quarantine)
+              AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='research_success')
+              AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger' AND tbl_name='research_success')`);
+          check(!acknowledging && confirm());
+          check(statement.run(event.route, event.attempt, generation).changes === 1);
+        } finally { acknowledging = false; }
+      }, verify() {
         const before = selects;
         check(db.setAuthorizer === set);
         db.prepare("SELECT 1");
@@ -240,6 +277,7 @@ export class ResearchJournal {
   #owned = new Map<ResearchRoute, number>();
   #readingInside = false;
   #checkingProof = false;
+  #pendingSuccess: Entry | undefined;
   #frozen = false;
   #cleanupFailed = false;
   #generation = 0;
@@ -284,7 +322,11 @@ export class ResearchJournal {
           CREATE TABLE main.research_epochs (generation INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
           INSERT INTO main.research_epochs DEFAULT VALUES;
           CREATE TABLE main.research_finalized (
-            route TEXT NOT NULL, attempt INTEGER NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(route, attempt)
+            route TEXT NOT NULL, attempt INTEGER NOT NULL, outcome TEXT NOT NULL,
+            verdict TEXT NOT NULL, PRIMARY KEY(route, attempt)
+          ) STRICT;
+          CREATE TABLE main.research_success (
+            route TEXT NOT NULL, attempt INTEGER NOT NULL, PRIMARY KEY(route, attempt)
           ) STRICT;
           CREATE TABLE main.research_proofs (
             route TEXT NOT NULL, attempt INTEGER NOT NULL, outcome TEXT NOT NULL,
@@ -374,11 +416,13 @@ export class ResearchJournal {
         issuedTrials.delete(lease);
         check(record?.bound && issued && typeof finalCheck === "function");
         const marks = verdict(evidence, outcome);
-        const phase = execution(authorizedOutcome(lease, outcome, evidence, finalCheck,
-          record.bound.binding, record.bound.request), route, reserved, marks, outcome);
+        const grant = authorizedOutcome(lease, outcome, evidence, finalCheck, record.bound.binding, record.bound.request);
+        check(grant);
+        const phase = execution(grant.phase, route, reserved, marks, outcome);
         check(!nested);
         this.#append({ route, attempt, outcome }, false, { marks, phase },
-          () => outcome !== "PASS" || finalCheck() === true, () => !nested);
+          () => outcome !== "PASS" || finalCheck() === true,
+          () => !nested && (outcome !== "PASS" || !grant.signal.aborted));
       }),
     };
     if (grant) {
@@ -460,11 +504,11 @@ export class ResearchJournal {
     try {
       check(db.prepare("UPDATE main.research_session SET quarantined=1 WHERE id=1").run().changes === 1);
       check(db.prepare("SELECT quarantined FROM main.research_session").all()[0]?.quarantined === 1);
-    } catch { /* 다음 표식도 독립 시도한다. */ }
+    } catch { this.#cleanupFailed = true; }
     try {
       check(db.prepare("INSERT INTO main.research_quarantine(id) VALUES(1)").run().changes === 1);
       check(db.prepare("SELECT id FROM main.research_quarantine").all()[0]?.id === 1);
-    } catch { /* 미완료 의도 확인과 메모리 동결을 유지한다. */ }
+    } catch { this.#cleanupFailed = true; }
   }
 
   // 발급을 시작하기 전에 의도를 별도로 확정한다. 발급 취소 직후에 프로세스가
@@ -534,6 +578,7 @@ export class ResearchJournal {
       // 최종 검사 중 거래가 먼저 끝나도 다른 연결에서 미확정 판정을 채택할 수 없다.
       // 현재 검사 소유자만 마지막 한 행을 잠정 상태로 읽는다.
       this.#checkingProof = !!proof;
+      this.#pendingSuccess = outcome === "PASS" ? event : undefined;
       try {
         const written = this.#snapshot("none");
         check(JSON.stringify(written.rows) === JSON.stringify(expected));
@@ -544,8 +589,15 @@ export class ResearchJournal {
           this.#checkingProof = false;
           // 쓰기 문장을 끝내기 전 트리거의 영향과 최종 자격을 함께 확인한다.
           // RETURNING 커서가 열려 있어 권한 설정을 잃어도 중간 COMMIT은 불가능하다.
-          const cursor = db.prepare(`INSERT INTO main.research_finalized(route,attempt,outcome)
-            VALUES(?,?,?) RETURNING route,attempt,outcome`).iterate(route, attempt, outcome);
+          // 사건과 단계별 증거가 동시에 바뀌어도 확정 시점의 원본과 대조한다.
+          // 원시 응답·수치·인증 자료는 저장하지 않는다.
+          let cursor: IterableIterator<Record<string, unknown>>;
+          confirming.add(db);
+          try {
+            cursor = db.prepare(`INSERT INTO main.research_finalized(route,attempt,outcome,verdict)
+              VALUES(?,?,?,?) RETURNING route,attempt,outcome`).iterate(route, attempt, outcome, JSON.stringify(proof));
+            check(!confirming.has(db));
+          } finally { confirming.delete(db); }
           let confirmed = false;
           for (const row of cursor) {
             check(!confirmed && row.route === route && row.attempt === attempt && row.outcome === outcome);
@@ -555,8 +607,11 @@ export class ResearchJournal {
           }
           check(confirmed && db.prepare("SELECT changes() AS n").all()[0]?.n === 1 && exclusive());
         }
-      } finally { this.#checkingProof = false; }
-    });
+      } finally {
+        this.#pendingSuccess = undefined;
+        this.#checkingProof = false;
+      }
+    }, exclusive, event.outcome === "PASS" ? event : undefined);
   }
 
   #epoch(): number {
@@ -595,6 +650,7 @@ export class ResearchJournal {
     const rows: Entry[] = [];
     const origins: Entry[] = [];
     const proofs: Proof[] = [];
+    const verdicts: string[] = [];
     for (const [index, event] of events.entries()) {
       check(event.seq === index + 1);
       const reserved = rows.at(-1)?.outcome === "IN_FLIGHT";
@@ -605,21 +661,36 @@ export class ResearchJournal {
         check(event.verdict === "");
         continue;
       }
+      // 장애 재현용 직접 예약은 정상 발급 절차를 거친 시도가 아니다.
+      check(origins.at(-1)?.outcome === "CHECKING");
       const proof = receipts[proofs.length];
       check(proof?.route === route && proof.attempt === attempt && proof.outcome === outcome);
       const marks = verdict(Object.fromEntries(fields.map(key => [key, proof[key]])), outcome);
       check(typeof proof.phase === "string" && proof.phase.length < 128);
       const phase = execution(JSON.parse(proof.phase), route, reserved, marks, outcome);
       check(proof.phase === JSON.stringify(phase) && event.verdict === JSON.stringify({ marks, phase }));
+      verdicts.push(event.verdict);
       proofs.push({ route, attempt, outcome, ...marks });
     }
     check(proofs.length === receipts.length);
-    const confirmations = db.prepare("SELECT route,attempt,outcome FROM main.research_finalized ORDER BY rowid").all();
+    const confirmations = db.prepare("SELECT route,attempt,outcome,verdict FROM main.research_finalized ORDER BY rowid").all();
     check(confirmations.length + (this.#checkingProof ? 1 : 0) === proofs.length);
     for (const [i, item] of confirmations.entries()) {
       const proof = proofs[i]!;
       check(item.route === proof.route && item.attempt === proof.attempt && item.outcome === proof.outcome);
+      check(item.verdict === verdicts[i]);
     }
+    // PASS만으로 다음 발급을 열지 않는다. 격리 표식 두 곳이 모두 비어도 본 거래만
+    // 끝난 성공은 미확정이다. 쓰는 중인 마지막 한 건만 이 검사의 예외다.
+    const successes = db.prepare("SELECT route,attempt FROM main.research_success ORDER BY rowid").all();
+    const accepted = proofs.filter(proof => proof.outcome === "PASS");
+    if (this.#pendingSuccess) {
+      const last = accepted.pop();
+      check(db.isTransaction && last && last === proofs.at(-1) &&
+        last.route === this.#pendingSuccess.route && last.attempt === this.#pendingSuccess.attempt);
+    }
+    check(accepted.length === successes.length && accepted.every((proof, index) =>
+      successes[index]?.route === proof.route && successes[index]?.attempt === proof.attempt));
     const stored = db.prepare("SELECT route,attempt,outcome FROM main.research_attempts ORDER BY rowid").all();
     check(rows.length === stored.length && rows.every(({ route, attempt, outcome }, i) =>
       stored[i]?.route === route && stored[i]?.attempt === attempt && stored[i]?.outcome === outcome));
@@ -673,7 +744,7 @@ export class ResearchJournal {
     }
   }
 
-  #transaction<T>(write: boolean, run: () => T): T {
+  #transaction<T>(write: boolean, run: () => T, confirm?: () => boolean, success?: Entry): T {
     const db = this.#db;
     assertDedicated(db);
     check(!db.isTransaction);
@@ -683,9 +754,21 @@ export class ResearchJournal {
       check(db.isTransaction);
       const result = run();
       check(db.isTransaction);
+      if (confirm) {
+        check(confirm() && !committingProof.has(db));
+        committingProof.set(db, confirm);
+      }
       committing = true;
-      db.exec("COMMIT");
-      check(!db.isTransaction);
+      try {
+        db.exec("COMMIT");
+        // 반환 직전 취소나 중첩 확정은 성공으로 반환하지 않고, 이미 기록된 경우 격리한다.
+        check(!db.isTransaction && (!confirm || confirm()));
+        if (success) {
+          check(confirm);
+          assertDedicated(db);
+          owners.get(db)!.acknowledge(success, this.#generation, confirm);
+        }
+      } finally { committingProof.delete(db); }
       return result;
     } catch {
       const uncertain = write && committing && !db.isTransaction;

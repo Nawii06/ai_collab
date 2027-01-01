@@ -19,8 +19,14 @@ const stages = [
   "finalized-revoked", "finalized-nested", "observe-expired", "other-open", "previous-packet",
   "proof-received", "transfer-ack-revoked", "transfer-ack-clock", "transfer-ack-fallback",
   "replace-enter", "replace-submit", "replace-settled", "transfer-replace", "nested-enter", "nested-submit",
+  "observation-grant", "observation-retry", "observation-result", "observation-meter",
+  "compound-isolation", "compound-quota", "compound-before-peer", "compound-during",
+  "compound-concurrent", "compound-auth", "compound-final-share", "compound-final-auth",
+  "decision-pre", "decision-aggregate", "decision-wrong", "decision-late",
+  "decision-cancel", "decision-lost", "decision-altered", "decision-writing",
+  "decision-unacked", "decision-gap", "decision-dual", "decision-foreign", "compound-poststop",
 ];
-assert.equal(stages.length, 45);
+assert.equal(stages.length, 70);
 assert.equal(new Set(stages).size, stages.length);
 const name = /^ai-collab-07-[a-z0-9]{6}$/i;
 const worker = join(import.meta.dirname, "restart07-child.mjs");
@@ -29,8 +35,8 @@ const worker = join(import.meta.dirname, "restart07-child.mjs");
 const modules = [
   "core/budget", "core/contracts",
   "providers/local-policy", "providers/mock-policy", "providers/mock-protocol", "providers/mock-records",
-  ...["billing", "diagnose", "journal", "memory", "policy", "protocol", "records",
-    "research", "routes", "transfer", "trial"].map(name => "qualification/" + name),
+  ...["billing", "diagnose", "journal", "memory", "observation", "observed-events", "observed-usage", "policy", "protocol", "records",
+    "research", "routes", "transfer", "trial", "runtime", "compound"].map(name => "qualification/" + name),
 ];
 const inputs = ["tsconfig.json", "package.json", "package-lock.json", "scripts/research-build.mjs",
   "scripts/research-diagnostic.mjs",
@@ -49,6 +55,12 @@ function inputDigest() {
 // 중단 직전에도 대역의 생성·송신·종료 계수를 부모가 대조한다.
 // 과거 응답 시험에서 최초 정상 대조와 변형 시험은 각각 한 번 실행된다.
 function interruptedCounts(stage) {
+  if (stage === "compound-isolation" || stage === "compound-quota") return "0:0:0";
+  if (stage === "compound-before-peer") return "2:1:2";
+  if (stage === "compound-during") return "2:2:0";
+  if (stage.startsWith("compound-")) return "2:2:2";
+  if (stage === "observation-grant") return "0:0:0";
+  if (stage === "observation-retry") return "1:1:0";
   if (/^(transfer-|claim-|intent-)/.test(stage) ||
       ["prepare", "enter", "reentrant-open", "lease-other", "other-open", "replace-enter", "nested-enter"].includes(stage)) return "0:0:0";
   if (stage === "receive") return "1:1:0";
@@ -102,7 +114,8 @@ try {
     await run(dir, stage, false);
     await run(dir, stage, true);
     const result = stage.startsWith("transfer-") ? "공유 승인 재사용 거부 · 판정상 전달 0건 · 대역 생성·송신·종료 각 0건" :
-      stage.startsWith("intent-") || stage.startsWith("proof-") || stage === "claim-quarantine"
+      stage.startsWith("intent-") || stage.startsWith("proof-") || stage === "claim-quarantine" ||
+        ["decision-altered", "decision-lost", "decision-unacked", "decision-gap", "decision-dual"].includes(stage)
         ? "미완료 또는 손상 원장 복원 거절 · 생성 및 요청 0건" :
       stage === "after-commit-pass" ? "확정 유지 · 중복 0건 · 새 합성 승인 1건 통과" :
         "동결 · 실행 후보 4경로 생성 및 요청 0건";

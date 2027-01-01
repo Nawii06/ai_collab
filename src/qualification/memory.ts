@@ -6,6 +6,7 @@ import type { Meter, Stage, Ticket } from "./billing.ts";
 import { targetFor, type Target } from "./policy.ts";
 import { bindExecution, claimPacketIssuer, requestFor, sampleEvents, type Execution } from "./protocol.ts";
 import { syntheticResearch } from "./research.ts";
+import { syntheticRuntime } from "./runtime.ts";
 import type { ResearchRoute } from "./routes.ts";
 import { takeOpenGrant, type MemoryPort } from "./trial.ts";
 
@@ -16,12 +17,14 @@ export function syntheticObservation(target: Target) {
   return {
     request: { target, input: sampleA },
     research: syntheticResearch(target),
+    runtime: syntheticRuntime(target),
     evidence: memoryEvidence(target, 1, 100),
   };
 }
 
 // 합성 자료와 오류만 주입한다. 등록된 생성·송신·종료·측정 함수는 교체하지 않는다.
 interface Scenario {
+  cancel?: AbortSignal;
   includedDelta?: 0 | 1;
   onOpen?(signal: AbortSignal): void;
   onSend?(input: BudgetInput): void;
@@ -31,6 +34,12 @@ interface Scenario {
 }
 type Runner = ReturnType<MemoryPort["open"]>;
 const ports = new WeakMap<Execution, MemoryPort>();
+const cancellations = new WeakMap<Execution, AbortSignal>();
+// 내부 신호에 외부 리스너를 선점 등록하거나 전파를 가로막을 수 없게 매번 독립 파생한다.
+export function cancellationFor(binding: Execution) {
+  const signal = cancellations.get(binding);
+  return signal && AbortSignal.any([signal]);
+}
 const receipts = new WeakMap<Runner, symbol>();
 const readings = new WeakMap<Ticket, { original: Meter; snapshot: Readonly<Meter> }>();
 
@@ -47,6 +56,7 @@ export function memoryPort(provider: Provider, attempt = 1, channel?: ResearchRo
   const target = targetFor(provider, attempt, channel);
   let now = 10;
   const binding = bindExecution(target);
+  if (scenario.cancel) cancellations.set(binding, AbortSignal.any([scenario.cancel]));
   const issue = claimPacketIssuer(binding);
   const { onOpen, onSend, events, close, measure, includedDelta = 1 } = scenario;
   if (includedDelta !== 0 && includedDelta !== 1) throw new RangeError("합성 포함량 오류");

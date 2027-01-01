@@ -1,27 +1,68 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, renameSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import ts from "typescript";
 import { directory, read, root, save, sha } from "./release/common.mjs";
 
 // 07-2 전용. 일반 빌드와 출력·진입점·의존성 목록을 공유하지 않는다.
-assert.equal(process.argv.length, 2, "연구 빌드는 실행 옵션을 받지 않습니다.");
+const checkOnly = process.argv.length === 3 && process.argv[2] === "--check";
+assert.ok(checkOnly || process.argv.length === 2, "연구 빌드는 실행 옵션을 받지 않습니다.");
 const output = "research-dist";
 const names = [
   "core/budget", "core/contracts",
   "providers/local-policy", "providers/mock-policy", "providers/mock-protocol", "providers/mock-records",
-  ...["billing", "diagnose", "journal", "memory", "policy", "protocol", "records",
-    "research", "routes", "transfer", "trial"].map(name => "qualification/" + name),
+  ...["billing", "diagnose", "journal", "memory", "observation", "observed-events", "observed-usage", "policy", "protocol", "records",
+    "research", "routes", "transfer", "trial", "runtime", "compound"].map(name => "qualification/" + name),
 ];
 const inputs = new Set(names.map(name => resolve("src", name + ".ts")));
 const buildInputs = ["tsconfig.json", "package.json", "package-lock.json", "scripts/research-build.mjs",
   "scripts/research-diagnostic.mjs",
   ...names.map(name => "src/" + name + ".ts")].sort();
 const inputDigest = () => sha(JSON.stringify(buildInputs.map(name => [name, sha(read(name))])));
-const original = inputDigest();
 const expected = new Set(names.map(name => resolve(output, name + ".js")));
 const folders = new Set([...expected].map(file => dirname(file)));
 const mark = js => "// AI-Collab 07-2 offline " + sha(js) + "\n" + js;
+
+// 확인 전용 부모는 빌드와 동일한 입력을 읽되 연구 모듈과 컴파일러를 실행하지 않는다.
+// 자식은 기존의 진단 파일·산출물 읽기 권한만 갖고 입력 지문 하나를 받은 뒤 통로를 닫는다.
+async function verifyCurrent() {
+  const { fork } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const outputDigest = () => {
+    inspectOutput(resolve(output));
+    return sha(JSON.stringify([...expected].map(file => sha(read(file)))));
+  };
+  const before = inputDigest(), bundle = outputDigest();
+  const diagnostic = "scripts/research-diagnostic.mjs";
+  const child = fork(diagnostic, ["build"], {
+    cwd: root, env: {}, windowsHide: true, timeout: 20_000, stdio: ["ignore", "pipe", "ignore", "ipc"],
+    execArgv: ["--permission", "--allow-fs-read=" + diagnostic, "--allow-fs-read=" + output],
+  });
+  const closed = once(child, "close");
+  let text = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => { text += chunk; });
+  child.send(before);
+  const [code] = await closed;
+  assert.equal(before, inputDigest());
+  assert.equal(bundle, outputDigest());
+  if (code === 2) {
+    writeSync(2, "07-2 연구 산출물 · 최신성 불일치 · 모듈 로드 전 차단\n");
+    return 1;
+  }
+  assert.ok(code === 0 || code === 1);
+  assert.ok(text.length > 0);
+  writeSync(1, "07-2 연구 산출물 · 현재 소스와 빌드 입력 일치 · 재빌드 없이 대조 완료\n" + text);
+  return code;
+}
+if (checkOnly) {
+  try { process.exit(await verifyCurrent()); }
+  catch {
+    writeSync(2, "07-2 연구 산출물 · 최신성 확인 실패 · 진단 결과 차단\n");
+    process.exit(1);
+  }
+}
+const ts = (await import("typescript")).default;
+const original = inputDigest();
 if (lstatSync(output, { throwIfNoEntry: false })) inspectOutput(resolve(output));
 const sources = new Map();
 

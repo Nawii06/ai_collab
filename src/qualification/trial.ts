@@ -1,10 +1,10 @@
 import { sampleA, verifyBudget, type BudgetInput } from "../core/budget.ts";
-import { baseline, captureMeter, reconcile, type FollowUp, type Meter, type Stage, type Ticket } from "./billing.ts";
+import { baseline, captureCharges, captureMeter, chargeEvidence, reconcile, type FollowUp, type Meter, type Stage, type Ticket } from "./billing.ts";
 import { assess, targetFor, type Reason, type Target } from "./policy.ts";
 import { data, matches, record, type Row } from "./records.ts";
 import { createExecutionProtocol, isExecution, requestFor, type Execution } from "./protocol.ts";
 import { assertObservationSafe, issueForTrial, ResearchJournal, type Lease, type Marks, type Phase } from "./journal.ts";
-import { registeredPort, closedReceipt } from "./memory.ts";
+import { cancellationFor, registeredPort, closedReceipt } from "./memory.ts";
 import { routeInfo, type ResearchRoute } from "./routes.ts";
 
 export type Checkpoint = "prepare" | "reserve" | "enter" | "submit" | "receive" | "finish" | "close" | "immediate" | "settled";
@@ -21,14 +21,15 @@ export function takeOpenGrant(binding: Execution, signal: AbortSignal) {
 // 실패와 중단도 실제 시도의 판정 원본·단계·소유자에 결속한다.
 const completions = new WeakMap<Lease, {
   outcome: Outcome; marks: Marks; finalCheck: () => boolean; binding: Execution; request: symbol; phase: Phase;
+  signal: AbortSignal;
 }>();
 export function authorizedOutcome(lease: Lease, outcome: Outcome, evidence: Marks, check: unknown,
-  binding: unknown, request: symbol): Phase | undefined {
+  binding: unknown, request: symbol) {
   const grant = completions.get(lease);
   completions.delete(lease);
   if (!grant || grant.outcome !== outcome || grant.marks !== evidence || grant.finalCheck !== check ||
       grant.binding !== binding || grant.request !== request) return;
-  return grant.phase;
+  return { phase: grant.phase, signal: grant.signal };
 }
 
 export interface MemoryPort {
@@ -61,6 +62,8 @@ type Claim = (binding: unknown, request: symbol) => Lease;
 
 // 자격 자료는 최대 6단계의 단순 레코드다. 접근자와 숨은 속성을 실행하지 않고
 // 별도 시계 콜백이 최초 거절 근거를 제자리에서 바꾸기 전에 값을 보존한다.
+// 사본의 출처만 대조한다. 판정값은 복제 후 원본을 다시 읽어 가져오지 않는다.
+const originals = new WeakMap<object, object>();
 function snapshotEvidence(input: unknown) {
   const known = new WeakMap<object, Row>();
   let remaining = 80;
@@ -71,6 +74,7 @@ function snapshotEvidence(input: unknown) {
     const row = record(value);
     if (!row) return null;
     known.set(value, row);
+    originals.set(row, value);
     for (const key of Object.keys(row)) row[key] = copy(row[key], depth - 1);
     return row;
   }
@@ -145,11 +149,23 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
     controller.abort();
   }
 
+  // 연결된 대역은 취소만 전파한다. 각 실행의 발급권·신호·정산·확정 권한은 독립이다.
+  const cancel = cancellationFor(binding);
+  const halt = () => stop("pair");
+  if (cancel?.aborted) halt();
+  else cancel?.addEventListener("abort", halt, { once: true });
+
   function recordIssues(stage: Checkpoint, issues: Reason[]) {
     for (const issue of issues) {
       if (!reasons.some(r => r.field === issue.field && r.state === issue.state)) reasons.push(issue);
     }
     if (issues.length) stop(stage);
+  }
+
+  function evaluate(observation: unknown, now: number) {
+    const checked = assess(target, observation, now, pinned);
+    if (sent) captureCharges(binding, observation, checked.reasons, originals);
+    return checked;
   }
 
   function time(stage: Checkpoint) {
@@ -176,18 +192,18 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
     if (controller.signal.aborted) return;
     const raw = observe(stage);
     const current = snapshotEvidence(raw);
-    const { reasons: issues } = assess(target, current, clock, pinned);
+    const { reasons: issues } = evaluate(current, clock);
     if (!samePort()) issues.push({ field: "port", state: "fail", label: "마지막 관측 중 실행 경로 변경" });
     recordIssues(stage, issues);
     if (!seal || controller.signal.aborted) return;
     advance(stage);
     if (!controller.signal.aborted) {
-      recordIssues(stage, assess(target, raw, clock, pinned).reasons);
+      recordIssues(stage, evaluate(raw, clock).reasons);
       // 등록된 메모리 시계는 내부 숫자만 반환한다. 주입한 시계는 관측 함수의
       // 참조를 유지한 채 근거 전체를 바꿀 수 있어 반환 직후의 발행본도 필요하다.
       if (!controller.signal.aborted && nowForTrial !== fixed?.now) {
         const latest = snapshotEvidence(observe(stage));
-        recordIssues(stage, assess(target, latest, clock, pinned).reasons);
+        recordIssues(stage, evaluate(latest, clock).reasons);
       }
       if (!samePort()) recordIssues(stage, [{ field: "port", state: "fail", label: "확정 중 실행 경로 변경" }]);
     }
@@ -201,7 +217,7 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
     }
     const observation = snapshotEvidence(observe(stage));
     const now = time(stage);
-    const { reasons: issues, times } = assess(target, observation, now, pinned);
+    const { reasons: issues, times } = evaluate(observation, now);
     if (!samePort()) issues.push({ field: "port", state: "fail", label: "관측 중 대상 변경" });
     pinned ??= times;
     if (!Number.isSafeInteger(now) || now < clock) issues.push({ field: "clock", state: "fail", label: "시계 역전·오류" });
@@ -349,8 +365,20 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
   }
 
   // 실패·취소된 시도에도 비용 관측이 필요하다. 추가 전송이나 자동 재시도는 없다.
+  function includeCharges() {
+    if (!usage) return;
+    const { charges, unknown } = chargeEvidence(binding);
+    if (charges.length) {
+      usage = { ...usage, status: "FAIL", violations: [...new Set([...usage.violations, ...charges])] };
+      stop("billing", true);
+    } else if (unknown && usage.status !== "FAIL") {
+      usage = { ...usage, status: "BLOCKED", included: null };
+      stop("billing");
+    }
+  }
   if (before && sent) {
     usage = reconcile(before, readAfter("immediate"), readAfter("final"), runner && closedReceipt(runner));
+    includeCharges();
     if (usage.status !== "PASS") stop("billing", usage.status === "FAIL");
   }
   const billing = usage?.status ?? "NOT_RUN";
@@ -365,20 +393,25 @@ function simulate(target: Target, port: MemoryPort, journal?: ResearchJournal, c
     };
     try {
       const phase = Object.freeze({ created, sent, received, stopped: !!firstStop });
-      completions.set(lease, { outcome, marks, finalCheck, binding, request, phase });
+      completions.set(lease, { outcome, marks, finalCheck, binding, request, phase, signal: controller.signal });
       lease.finish(outcome, marks, finalCheck);
       if (completions.has(lease)) journalStop();
       if (controller.signal.aborted) passed = false;
     }
     catch {
+      // 마지막 SQLite 검사 중 뒤늦게 포착된 차감도 즉시 실패로 보고한다. 원장에는
+      // 검사 전의 정상 표본을 확정하지 않고 미완료 예약만 남긴다.
+      includeCharges();
       journalStop();
       passed = false;
     } finally { completions.delete(lease); }
   }
+  cancel?.removeEventListener("abort", halt);
   return {
     source: "synthetic", provider: target.provider, channel: target.channel, attempt: target.attempt,
     status: passed ? "PASS" : failed ? "FAIL" : "BLOCKED",
-    created, sent, received, firstStop, reasons, response, terminal, exit, cleanup, verification, billing, usage,
+    created, sent, received, firstStop, reasons, response, terminal, exit, cleanup, verification,
+    billing: usage?.status ?? "NOT_RUN", usage,
     result: passed && answer ? { ...answer } : null,
   } as const;
 }

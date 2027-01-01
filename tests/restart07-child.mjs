@@ -11,7 +11,7 @@ const [, , stage, mode, inputDigest] = process.argv;
 const verify = mode === "verify";
 assert.ok(process.argv.length === 5 && (verify || mode === "interrupt"));
 assert.match(inputDigest, /^[a-f0-9]{64}$/);
-assert.match(stage, /^(control|prepare|enter|receive|settled|update|(before|after)-commit-(pass|fail)|claim-(failure|readonly|quarantine|replaced)|proof-(lost|changed|phase|pending|received)|transfer-((fail-|ack-)?(revoked|clock)|ack-fallback|final|begin|replace)|intent-(committed|failure)|reentrant-open|lease-other|blocked-commit|last-revoke|meter-copy|finalized-(revoked|nested)|observe-expired|other-open|previous-packet|replace-(enter|submit|settled)|nested-(enter|submit))$/);
+assert.match(stage, /^(control|decision-(pre|aggregate|wrong|late|cancel|lost|altered|writing|unacked|gap|dual|foreign)|compound-(isolation|quota|before-peer|during|concurrent|auth|final-share|final-auth|poststop)|observation-(grant|retry|result|meter)|prepare|enter|receive|settled|update|(before|after)-commit-(pass|fail)|claim-(failure|readonly|quarantine|replaced)|proof-(lost|changed|phase|pending|received)|transfer-((fail-|ack-)?(revoked|clock)|ack-fallback|final|begin|replace)|intent-(committed|failure)|reentrant-open|lease-other|blocked-commit|last-revoke|meter-copy|finalized-(revoked|nested)|observe-expired|other-open|previous-packet|replace-(enter|submit|settled)|nested-(enter|submit))$/);
 const dir = process.cwd();
 assert.match(basename(dir), /^ai-collab-07-[a-z0-9]{6}$/i);
 const study = resolve(import.meta.dirname, "../research-dist");
@@ -32,7 +32,7 @@ if (verify && stage !== "control") {
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1);
 } else assert.equal(lstatSync(file, { throwIfNoEntry: false }), undefined);
 
-// 빌드가 고정한 현재 입력과 17개 출력의 결합 지문을 확인한 뒤 그 바이트만 사용한다.
+// 빌드가 고정한 현재 입력과 22개 출력의 결합 지문을 확인한 뒤 그 바이트만 사용한다.
 // 잘못된 버전이나 혼합 빌드를 검출한다. 제3자의 서명 또는 실제 실행 허가를 뜻하지 않는다.
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const modules = new Map();
@@ -58,7 +58,7 @@ for (const folder of folders) {
     modules.set(pathToFileURL(path).href, text);
   }
 }
-assert.equal(modules.size, 17);
+assert.equal(modules.size, 22);
 assert.equal(stamps.size, 1);
 function matchesBuild(digest) {
   return stamps.has(sha(JSON.stringify([digest, ...names])));
@@ -187,6 +187,7 @@ function installStop() {
       "BEGIN SELECT interrupt(); END");
   } else if (stage.includes("-commit-")) {
     const target = stage.endsWith("-pass") ? "PASS" : "FAIL";
+    let committed = false;
     function atCommit(inside) {
       assert.deepEqual(snapshot(), [inside, target, target, target]);
       const proof = db.prepare("SELECT response,terminal,exit,cleanup,verification,billing FROM research_proofs").all();
@@ -203,8 +204,15 @@ function installStop() {
       if (stage.startsWith("before-")) ready();
       exec(sql);
       atCommit(false);
+      // PASS는 본 거래와 성공 수신 확인이 모두 끝나야 복원할 수 있다.
+      if (stage === "after-commit-pass") {
+        assert.equal(db.prepare("SELECT count(*) AS n FROM main.research_success").get().n, 0);
+        committed = true;
+        return;
+      }
       ready();
     };
+    return () => committed;
   } else if (stage === "claim-failure") {
     db.exec("CREATE TEMP TRIGGER reject_claim BEFORE INSERT ON research_events WHEN NEW.outcome='CHECKING' " +
       "BEGIN SELECT RAISE(ABORT,'synthetic'); END");
@@ -278,6 +286,310 @@ function boundaryStop(journal, route, prepare) {
   ready();
 }
 
+// 관측 요약은 원장에 기록하지 않는다. 기존 발급·응답·정산 검사에서 거절된 결과만 복원한다.
+function observationSummary(create, channel) {
+  const before = counts();
+  const query = channel === "claude-sdk";
+  const probe = create(channel, 1, 1, query ? "query" : "stream", 10);
+  const add = row => probe.receive(probe.issue(row, 10));
+  if (channel === "codex-cli") {
+    add({ type: "turn.started" });
+    add({ type: "item.completed", item: { type: "agent_message", text: "sample" } });
+    add({ type: "turn.completed", usage: { input_tokens: 9, output_tokens: 10 } });
+  } else if (channel === "codex-app-server") {
+    const turn = status => ({ threadId: "sample-thread", turn: { id: "sample-turn", status } });
+    add({ method: "turn/started", params: turn("inProgress") });
+    add({ method: "item/completed", params: { threadId: "sample-thread", turnId: "sample-turn",
+      item: { type: "agentMessage", text: "sample" } } });
+    add({ method: "turn/completed", params: turn("completed") });
+  } else if (query) {
+    add({ kind: "accountInfo", account: { subscriptionType: "pro", apiKeySource: "none" } });
+    const meter = (kind, group) => ({ kind, group, percent: 10, severity: "normal", scope: null,
+      is_active: group === "session", resets_at: new Date(60_000).toISOString() });
+    add({ kind: "message", message: { type: "assistant", usage_report: {
+      session: { total_cost_usd: 0 }, rate_limits: {
+        limits: [meter("session", "session"), meter("weekly_all", "weekly")],
+        extra_usage: { is_enabled: false, used_credits: 0, monthly_limit: 0, currency: "USD" },
+      },
+    } } });
+  } else {
+    add({ type: "system", subtype: "api_retry" });
+    add({ type: "result", subtype: "success", is_error: false, result: "sample" });
+    const stop = probe.finish(1, false, 11);
+    assert.deepEqual([stop.firstRisk, stop.lateSuccess, stop.exit, stop.cleanup], ["retry", true, "failed", "failed"]);
+    assert.deepEqual(counts(), before);
+    ready();
+  }
+  const summary = probe.finish(0, true, 11);
+  assert.equal(summary.state, "observed");
+  assert.deepEqual(counts(), before);
+  return summary;
+}
+
+// 두 실행의 중첩 시점과 마지막 확인 행 작성 중의 철회를 구별한다.
+// 한 원장에 상대의 독립적인 성공 행이나 추가 발급권이 생겨서는 안 된다.
+async function compound() {
+  const { ResearchJournal } = await import("../research-dist/qualification/journal.js");
+  const { runCompoundTrial } = await import("../research-dist/qualification/compound.js");
+  const { prepareRecordedSimulation } = await import("../research-dist/qualification/trial.js");
+  const journal = verify ? new ResearchJournal(db, "restore") : new ResearchJournal(db);
+  const sdk = ["compound-isolation", "compound-concurrent", "compound-during", "compound-final-auth"].includes(stage);
+  const origin = sdk ? "codex-app-server" : "codex-cli";
+  const peer = sdk ? "claude-sdk" : "claude-cli";
+  const final = stage.startsWith("compound-final-");
+  const late = stage === "compound-poststop";
+  const freeze = final || stage === "compound-during" ? "IN_FLIGHT" :
+    stage === "compound-concurrent" || late ? "FAIL" : "BLOCKED";
+  const expected = [{ route: origin, attempt: 1, outcome: freeze }];
+  if (verify) {
+    assert.deepEqual(journal.inspect(), expected);
+    const audit = journal.audit();
+    assert.equal(audit.freeze, freeze);
+    assert.equal(audit.proofs.length, freeze === "IN_FLIGHT" ? 0 : 1);
+    if (late) {
+      assert.deepEqual(audit.proofs, [{ ...expected[0], response: "NOT_RUN", terminal: "NOT_RUN",
+        verification: "NOT_RUN", exit: "FAIL", cleanup: "FAIL", billing: "FAIL" }]);
+      assert.deepEqual(JSON.parse(db.prepare("SELECT phase FROM research_proofs").get().phase),
+        { created: 1, sent: 1, received: 0, stopped: true });
+    }
+    const routes = [origin, "codex-cli", "codex-app-server", "claude-cli", "claude-sdk"];
+    for (const [i, route] of routes.entries()) {
+      const provider = route.startsWith("codex") ? "codex" : "claude";
+      const result = prepareRecordedSimulation(route, i + 1, journal)(memoryPort(provider, i + 1, route));
+      assert.deepEqual([result.firstStop, result.result, result.created, result.sent], ["journal", null, 0, 0]);
+    }
+    const retry = runCompoundTrial(origin, peer, 6, { journal });
+    assert.equal(retry.firstRisk?.field, "trial.journal");
+    assert.deepEqual(journal.audit(), audit);
+    assert.deepEqual(counts(), none);
+    return;
+  }
+  let writing = false;
+  if (final) {
+    db.function("withdraw", () => { writing = true; return 0; });
+    db.exec("CREATE TEMP TRIGGER last_check AFTER INSERT ON research_finalized WHEN NEW.outcome='PASS' " +
+      "BEGIN SELECT withdraw(); END");
+  }
+  const result = runCompoundTrial(origin, peer, 1, {
+    journal,
+    close: stage === "compound-concurrent" || late ? { codex: { exitCode: 1, cleaned: false } } : {},
+    inject(at, f) {
+      if (late && at === "claude.receive") f.sharing.toClaude.user.state = "revoked";
+      if (late && at === "codex.settled") f.codex.runtime.billing.charged = 1;
+      if (stage === "compound-isolation" && at === "codex.prepare") {
+        f.claude.runtime.product.effectiveProfiles = "private-settings";
+        f.claude.runtime.isolation.managedHook = true;
+      }
+      if (stage === "compound-quota" && at === "codex.enter") f.claude.runtime.billing.weekly = "exhausted";
+      if (stage === "compound-before-peer" && at === "claude.submit") f.requests.codex++;
+      if (stage === "compound-during" && at === "claude.receive") {
+        assert.deepEqual(journal.inspect(), expected);
+        ready();
+      }
+      if (stage === "compound-concurrent" && at === "claude.receive") {
+        f.alarms.claude = { kind: "message", message: { type: "system", subtype: "api_retry", attempt: 1 } };
+        f.codex.runtime.billing.charged = 1;
+        f.sharing.toClaude.user.state = "revoked";
+      }
+      if (stage === "compound-auth" && at === "claude.receive") {
+        f.claude.runtime.identity.session = "expired";
+        f.claude.runtime.identity.fallback = "organization";
+        f.codex.runtime.identity.subject = "other";
+      }
+      if (writing && at === "codex.settled") {
+        if (stage === "compound-final-share") f.sharing.toCodex.receiver.state = "revoked";
+        else f.claude.research.authentication.state = "revoked";
+      }
+    },
+  });
+  const cause = {
+    "compound-isolation": "runtime.product.effectiveProfiles", "compound-quota": "runtime.billing.weekly",
+    "compound-before-peer": "requests.extra", "compound-concurrent": "event.retry",
+    "compound-auth": "runtime.identity.session", "compound-final-share": "sharing.toCodex.receiver",
+    "compound-final-auth": "research.authentication",
+    "compound-poststop": "sharing.toClaude.user",
+  }[stage];
+  assert.deepEqual([result.status, result.firstRisk?.field, result.forwarded, writing], ["BLOCKED", cause, 0, final]);
+  if (late || ["compound-before-peer", "compound-auth", "compound-concurrent"].includes(stage)) {
+    assert.ok(result.codex.aborted && result.claude.aborted);
+  }
+  if (stage === "compound-concurrent" || late) {
+    assert.deepEqual([result.codex.exit, result.codex.cleanup, result.codex.billing], ["FAIL", "FAIL", "FAIL"]);
+  }
+  if (late) {
+    assert.equal(result.firstRisk.at, "claude.receive");
+    assert.equal(result.claude.billing, "PASS");
+    for (const [at, field] of [["codex.close", "exit"], ["codex.close", "cleanup"],
+      ["codex.settled", "runtime.billing.charged"]]) {
+      assert.ok(result.risks.some(r => r.owner === "codex" && r.at === at && r.field === field));
+    }
+  }
+  assert.deepEqual(journal.inspect(), expected);
+  assert.equal(db.isTransaction, false);
+  ready();
+}
+
+// 네 경로의 판정이 실제 디스크 복구 후에도 같은 시도와 같은 단계에 귀속되는지 확인한다.
+async function decision() {
+  const { ResearchJournal } = await import("../research-dist/qualification/journal.js");
+  const { prepareRecordedSimulation } = await import("../research-dist/qualification/trial.js");
+  const { sampleEvents } = await import("../research-dist/qualification/protocol.js");
+  const id = stage.slice("decision-".length);
+  const origin = {
+    pre: "codex-cli", aggregate: "claude-sdk", wrong: "claude-cli", late: "codex-app-server",
+    cancel: "claude-cli", lost: "codex-app-server", altered: "codex-cli", writing: "claude-sdk",
+    unacked: "claude-cli", gap: "claude-sdk", dual: "codex-app-server", foreign: "codex-cli",
+  }[id];
+  const provider = route => route.startsWith("codex") ? "codex" : "claude";
+  const outcome = ["pre", "aggregate", "foreign"].includes(id) ? "BLOCKED" :
+    ["wrong", "late", "altered"].includes(id) ? "FAIL" : "IN_FLIGHT";
+  const unacknowledged = id === "unacked" || id === "gap" || id === "dual";
+  function pendingWithoutMarkers() {
+    assert.equal(db.isTransaction, false);
+    assert.deepEqual(db.prepare("SELECT route,attempt,outcome FROM main.research_finalized").all().map(r => ({ ...r })),
+      [{ route: origin, attempt: 1, outcome: "PASS" }]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM main.research_success").get().n, 0);
+    assert.equal(db.prepare("SELECT quarantined FROM main.research_session").get().quarantined, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM main.research_quarantine").get().n, 0);
+  }
+  if (verify) {
+    if (unacknowledged) {
+      pendingWithoutMarkers();
+      for (const mode of ["restore", "open", "restore"]) {
+        assert.throws(() => new ResearchJournal(db, mode), /연구 시도 원장/);
+        pendingWithoutMarkers();
+        assert.deepEqual(counts(), none);
+      }
+      return;
+    }
+    if (id === "lost" || id === "altered") {
+      if (id === "lost") assert.equal(db.prepare("SELECT quarantined FROM research_session").get().quarantined, 1);
+      else assert.notEqual(db.prepare("SELECT verdict FROM research_finalized").get().verdict,
+        db.prepare("SELECT verdict FROM research_events WHERE outcome='FAIL'").get().verdict);
+      assert.throws(() => new ResearchJournal(db, "restore"), /연구 시도 원장/);
+      assert.equal(db.isTransaction, false);
+      return;
+    }
+    const journal = new ResearchJournal(db, "restore");
+    const audit = journal.audit();
+    assert.equal(audit.freeze, outcome);
+    assert.deepEqual(journal.inspect(), [{ route: origin, attempt: 1, outcome }]);
+    const final = db.prepare("SELECT verdict FROM research_finalized").get();
+    if (outcome === "IN_FLIGHT") {
+      assert.deepEqual(audit.proofs, []);
+      assert.equal(final, undefined);
+    } else {
+      const expected = {
+        response: "PASS", terminal: "PASS", exit: id === "wrong" ? "FAIL" : "PASS",
+        cleanup: id === "wrong" ? "FAIL" : "PASS", verification: id === "wrong" ? "FAIL" : "PASS",
+        billing: outcome,
+      };
+      assert.deepEqual(audit.proofs, [{ route: origin, attempt: 1, outcome, ...expected }]);
+      assert.deepEqual(JSON.parse(final.verdict), {
+        marks: expected, phase: { created: 1, sent: 1, received: 3, stopped: true },
+      });
+    }
+    const routes = [origin, "codex-cli", "codex-app-server", "claude-cli", "claude-sdk"];
+    for (const [i, route] of routes.entries()) {
+      const result = prepareRecordedSimulation(route, i + 1, journal)(memoryPort(provider(route), i + 1, route));
+      assert.deepEqual([result.firstStop, result.result, result.created, result.sent], ["journal", null, 0, 0]);
+    }
+    assert.deepEqual(journal.audit(), audit);
+    return;
+  }
+  const journal = new ResearchJournal(db);
+  const cancel = new AbortController();
+  let injected = false, before;
+  if (id === "writing") {
+    db.function("confirming", verdict => {
+      assert.ok(db.isTransaction);
+      assert.equal(JSON.parse(verdict).marks.billing, "PASS");
+      ready();
+    });
+    db.exec("CREATE TEMP TRIGGER stop_decision AFTER INSERT ON research_finalized " +
+      "BEGIN SELECT confirming(NEW.verdict); END");
+  }
+  const denied = [];
+  if (id === "dual") {
+    db.function("deny_marker", name => { denied.push(name); return 0; });
+    db.exec(`CREATE TEMP TRIGGER deny_session BEFORE UPDATE OF quarantined ON research_session
+      WHEN NEW.quarantined=1 BEGIN SELECT deny_marker('session'); SELECT RAISE(ABORT,'synthetic'); END;
+      CREATE TEMP TRIGGER deny_quarantine BEFORE INSERT ON research_quarantine
+      BEGIN SELECT deny_marker('quarantine'); SELECT RAISE(ABORT,'synthetic'); END;`);
+  }
+  if (id === "cancel" || id === "lost" || unacknowledged) {
+    const exec = db.exec.bind(db);
+    db.exec = sql => {
+      if (sql !== "COMMIT" || injected || !db.prepare("SELECT verdict FROM research_finalized").get()) return exec(sql);
+      injected = true;
+      if (id === "cancel") cancel.abort();
+      exec(sql);
+      if (id === "lost" || id === "gap" || id === "dual") cancel.abort();
+      // 종전 본 COMMIT 직후의 물리적 중단 지점도 취소 유무를 나누어 유지한다.
+      if (id === "unacked" || id === "gap") {
+        assert.equal(cancel.signal.aborted, id === "gap");
+        pendingWithoutMarkers();
+        ready();
+      }
+    };
+  }
+  const port = memoryPort(provider(origin), 1, origin, {
+    cancel: cancel.signal,
+    events(items, issue) {
+      if (id !== "wrong") return items;
+      injected = true;
+      return sampleEvents(provider(origin), 1, { people: 10, amount: 20_000_000, cancelled: 1 }).map(issue);
+    },
+    close: () => ({ exitCode: id === "wrong" ? 1 : 0, cleaned: id !== "wrong" }),
+    measure(at, sample) {
+      if (at === "before") before = sample;
+      if (at === "final" && ["pre", "aggregate", "wrong", "altered"].includes(id)) {
+        injected = true;
+        if (id === "pre") return before;
+        if (id === "aggregate") return { included: 1, settled: true, charged: 0 };
+        return { ...sample, debit: 1 };
+      }
+      return sample;
+    },
+  });
+  const r = prepareRecordedSimulation(origin, 1, journal)({ ...port, observe(at) {
+    const value = port.observe(at);
+    if (id === "late" && at === "settled" && !injected) {
+      injected = true;
+      value.runtime.billing.charged = 1;
+    }
+    if (id === "foreign" && at === "settled" && !injected) {
+      injected = true;
+      value.runtime = memoryPort("claude", 2, "claude-sdk").observe(at).runtime;
+      value.runtime.billing.charged = 1;
+    }
+    return value;
+  } });
+  assert.ok(injected);
+  assert.deepEqual([r.status, r.result, r.sent, db.isTransaction],
+    [outcome === "IN_FLIGHT" ? "BLOCKED" : outcome, null, 1, false]);
+  assert.ok(id !== "gap" && id !== "unacked", "수신 확인 전 강제 종료 지점을 통과했습니다.");
+  if (id === "dual") {
+    assert.deepEqual(denied, ["session", "quarantine"]);
+    assert.ok(cancel.signal.aborted);
+    pendingWithoutMarkers();
+  }
+  if (id === "foreign") {
+    assert.equal(r.billing, "BLOCKED");
+    assert.deepEqual(r.usage.violations, []);
+  }
+  if (id === "lost" || id === "dual") assert.throws(() => journal.audit(), /연구 시도 원장/);
+  else assert.equal(journal.audit().freeze, outcome);
+  if (id === "altered") {
+    const proof = JSON.parse(db.prepare("SELECT verdict FROM research_events WHERE outcome='FAIL'").get().verdict);
+    proof.marks.billing = "PASS";
+    proof.marks.verification = "FAIL";
+    db.exec("UPDATE research_proofs SET billing='PASS',verification='FAIL'");
+    db.prepare("UPDATE research_events SET verdict=? WHERE outcome='FAIL'").run(JSON.stringify(proof));
+  }
+  ready();
+}
+
 async function simulation() {
   const { ResearchJournal } = await import("../research-dist/qualification/journal.js");
   const { prepareRecordedSimulation, prepareSimulation } = await import("../research-dist/qualification/trial.js");
@@ -306,7 +618,11 @@ async function simulation() {
     "finalized-nested": "claude-sdk", "previous-packet": "codex-cli",
     "replace-enter": "claude-sdk", "replace-submit": "codex-cli", "replace-settled": "codex-app-server",
     "nested-enter": "codex-cli", "nested-submit": "claude-cli",
+    "observation-grant": "codex-cli", "observation-retry": "claude-cli",
+    "observation-result": "codex-app-server", "observation-meter": "claude-sdk",
   }[stage] ?? "claude-cli";
+  const observe = !verify && stage.startsWith("observation-") ?
+    (await import("../research-dist/qualification/observation.js")).createObservation : undefined;
   let injected = false;
   let previous;
   let nestedRejected = false;
@@ -328,12 +644,20 @@ async function simulation() {
         }
       },
       events(packets) {
+        if (observe && (stage === "observation-result" || stage === "observation-retry")) {
+          injected = true;
+          return [observationSummary(observe, route), ...packets];
+        }
         if (verify || stage !== "previous-packet") return packets;
         const { request, binding } = packets[0];
         injected = true;
         return previous.map(event => ({ ...event, request, binding }));
       },
       measure(at, sample) {
+        if (observe && stage === "observation-meter" && at === "final") {
+          injected = true;
+          return observationSummary(observe, route);
+        }
         if (!verify && stage === "meter-copy" && at === "final") {
           injected = true;
           return { ...sample };
@@ -358,6 +682,10 @@ async function simulation() {
         return port.now();
       },
       observe(at) {
+        if (observe && stage === "observation-grant" && at === "prepare") {
+          injected = true;
+          return observationSummary(observe, route);
+        }
         if (!verify && at === stage) ready();
         if (!verify && stage === "observe-expired" && at === "submit" && db.isTransaction && ++submitReads === 3) {
           injected = true;
@@ -389,7 +717,7 @@ async function simulation() {
     if (stage.startsWith("replace-") || stage.startsWith("nested-")) {
       boundaryStop(journal, origin, prepareRecordedSimulation);
     }
-    installStop();
+    const committed = installStop();
     if (stage.startsWith("finalized-")) {
       let active;
       const issue = journal.issue.bind(journal);
@@ -425,6 +753,13 @@ async function simulation() {
       ready();
     }
     const result = run(origin, 1);
+    if (stage === "after-commit-pass") {
+      assert.ok(committed());
+      assert.deepEqual([result.status, result.sent, db.isTransaction], ["PASS", 1, false]);
+      assert.deepEqual(db.prepare("SELECT route,attempt FROM main.research_success").all().map(r => ({ ...r })),
+        [{ route: origin, attempt: 1 }]);
+      ready();
+    }
     if (stage.startsWith("finalized-")) {
       assert.ok(injected);
       if (stage === "finalized-nested") assert.ok(nestedRejected);
@@ -433,13 +768,15 @@ async function simulation() {
       assert.equal(journal.audit().freeze, "IN_FLIGHT");
       ready();
     }
-    if (["other-open", "observe-expired", "previous-packet"].includes(stage)) {
+    if (["other-open", "observe-expired", "previous-packet", "observation-grant", "observation-result"].includes(stage)) {
       assert.ok(injected);
       if (stage === "other-open") assert.ok(nestedRejected);
       const expected = {
         "other-open": ["BLOCKED", "open", 0, 0, 0],
         "observe-expired": ["BLOCKED", "submit", 1, 0, 0],
         "previous-packet": ["FAIL", "invalid_event", 1, 1, 1],
+        "observation-result": ["FAIL", "invalid_event", 1, 1, 1],
+        "observation-grant": ["BLOCKED", "prepare", 0, 0, 0],
       }[stage];
       assert.deepEqual([result.status, result.firstStop, result.created, result.sent, result.received], expected);
       assert.equal(result.result, null);
@@ -447,7 +784,7 @@ async function simulation() {
       assert.equal(journal.audit().freeze, result.status);
       ready();
     }
-    if (stage === "last-revoke" || stage === "meter-copy") {
+    if (stage === "last-revoke" || stage === "meter-copy" || stage === "observation-meter") {
       assert.ok(injected);
       assert.deepEqual([result.status, result.firstStop, result.result, result.sent, db.isTransaction],
         ["BLOCKED", stage === "last-revoke" ? "settled" : "billing", null, 1, false]);
@@ -493,9 +830,10 @@ async function simulation() {
   }
 
   const outcome = stage === "prepare" || stage === "lease-other" ? "CHECKING" :
-    ["meter-copy", "other-open", "observe-expired", "replace-enter", "replace-submit"].includes(stage) ? "BLOCKED" :
+    ["meter-copy", "other-open", "observe-expired", "replace-enter", "replace-submit",
+      "observation-grant", "observation-meter"].includes(stage) ? "BLOCKED" :
     stage === "after-commit-pass" ? "PASS" :
-    stage === "after-commit-fail" || stage === "previous-packet" ? "FAIL" : "IN_FLIGHT";
+    ["after-commit-fail", "previous-packet", "observation-result"].includes(stage) ? "FAIL" : "IN_FLIGHT";
   const expected = stage.startsWith("claim-") ? [] : [{ route: origin, attempt: 1, outcome }];
   assert.deepEqual(journal.inspect(), expected);
   const audit = journal.audit();
@@ -506,6 +844,8 @@ async function simulation() {
     "replace-submit": ["NOT_RUN", "NOT_RUN", "PASS", "PASS", "NOT_RUN", "NOT_RUN"],
     "observe-expired": ["NOT_RUN", "NOT_RUN", "PASS", "PASS", "NOT_RUN", "NOT_RUN"],
     "previous-packet": ["NOT_RUN", "FAIL", "PASS", "PASS", "NOT_RUN", "PASS"],
+    "observation-result": ["NOT_RUN", "FAIL", "PASS", "PASS", "NOT_RUN", "PASS"],
+    "observation-grant": ["NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN", "NOT_RUN"],
   }[stage] ?? ["PASS", "PASS", "PASS", "PASS", "PASS", outcome];
   const [response, terminal, exit, cleanup, verification, billing] = marks;
   assert.deepEqual(audit.proofs, ["PASS", "FAIL", "BLOCKED"].includes(outcome) ? [{
@@ -563,6 +903,8 @@ if (stage === "control") {
   db = new TrialDatabase(file);
   try {
     if (stage.startsWith("transfer-")) await transfer();
+    else if (stage.startsWith("compound-")) await compound();
+    else if (stage.startsWith("decision-")) await decision();
     else await simulation();
   } finally { db.close(); }
   assert.ok(verify);
