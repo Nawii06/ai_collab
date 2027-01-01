@@ -4,6 +4,42 @@
 
 ## 미출시 앱
 
+### 2027-01-01 · C-2 07-2 무전송 1~3단위 인수 보완
+
+- [연구 원장](src/qualification/journal.ts)에 성공 거래 수신 확인표를 추가했다. 거래 반환이 불확실하거나 취소되면 격리 쓰기가 모두 실패해도 재시작에서 성공을 인정하지 않는다. 격리 쓰기 실패도 독립 정리 오류로 보고한다.
+- [실행 조건](src/qualification/runtime.ts)·[청구](src/qualification/billing.ts)·[단독 시도](src/qualification/trial.ts)에서 실행별 비용 신호와 측정 표본의 귀속을 대조한다. [복합 대역](src/qualification/compound.ts)·[사건 관측](src/qualification/observation.ts)은 중단 후 실행을 재개하지 않고 후발 위험과 정리 상태만 추가로 관측한다.
+- [판정 시험](tests/decision07.test.ts) 43건과 [복합 시험](tests/compound07.test.ts) 15건, [복구 부모](tests/restart07.mjs)·[시험 자식](tests/restart07-child.mjs)에 강제 종료 5곳을 추가했다. 기존 성공 직후 시험은 수신 완료를 대조하고 종전 본 거래 직후에는 별도로 중단한다.
+- [시험 계획](TEST_PLAN.md)·[구조](ARCHITECTURE.md)·[설계](reference/C2-Design.md)의 현재 상태를 정리했다. 이전 시험 기록은 [진행 대장](PROGRESS.md)과 [이슈](ISSUES.md)에 유지했다.
+- 되돌릴 때는 이번 수정 6개 연구 모듈과 대응하는 4개 시험 파일의 변경분만 함께 분리한다. 기존 미커밋 작업과 버전별 DB는 그대로 보존한다. 구형 코드가 미확정 성공을 채택하지 않도록 서로 다른 판본의 연구 DB는 재사용하지 않는다. 해당 소스에서 연구 빌드를 다시 만들고 새 합성 DB로 검증한다.
+
+### 2027-01-01 · C-2 07-2 사후 판정과 복원 일치, 연구 빌드 최신성
+
+- [청구](src/qualification/billing.ts)·[단독 시도](src/qualification/trial.ts)·[복합 대역](src/qualification/compound.ts)에서 정상 측정 원본을 유지한 채 뒤늦은 차감·구매 신호를 별도 실패 근거로 반영했다.
+- [연구 SQLite](src/qualification/journal.ts)의 `research_finalized.verdict`에 단계별 비식별 판정을 추가했다. 직접 기록과 확정 판정 갱신을 제한하고 COMMIT 전후 취소와 복원 일관성을 검사한다. 앱의 DB·UI·일반 실행기는 변경하지 않았다.
+- [npm 명령](package.json), [연구 빌드](scripts/research-build.mjs), [격리 진단](scripts/research-diagnostic.mjs)에 재빌드 없는 `check:research:current` 및 [최신성 사본 시험](tests/research-current.mjs)을 추가했다. 패키지 설치나 의존성 변경은 없다.
+- [판정 시험](tests/decision07.test.ts) 66건 및 [복구 부모](tests/restart07.mjs)·[제한된 자식](tests/restart07-child.mjs)에 강제 종료 8곳을 추가했다. [진행 대장](PROGRESS.md)과 [이슈](ISSUES.md)에 수정 전후 결과와 구형 연구 DB 처리 원칙을 남겼다.
+- 되돌릴 때는 첫 두 단위 변경을 보존하고 이번 판정·원장·진단·시험 및 npm 명령 변경만 함께 분리한다. 버전별 연구 DB는 서로 재사용하지 않고 보존한다. 이전 코드와 일치하는 연구 빌드를 다시 생성한 뒤 별도 시험 DB로 확인한다. 기존 설치 후보·사용자 DB·VM은 그대로 둔다.
+
+### 2027-01-01 · C-2 07-2 복합 위험과 동시 중단
+
+- [실행 조건](src/qualification/runtime.ts)과 [복합 대역](src/qualification/compound.ts)을 추가했다. [자격 검사](src/qualification/policy.ts)에는 합성 위험 거절 조건을 추가하고 [메모리 실행기](src/qualification/memory.ts)와 [단독 시도](src/qualification/trial.ts)는 각자의 권한을 유지한 채 공통 취소에 응답하게 했다. 기존 관측기는 위험만 분류한다.
+- [무전송 진단](src/qualification/diagnose.ts)에 잔액 발생·인증 만료·공유 철회를 함께 넣었다. [연구 빌드](scripts/research-build.mjs)와 [진단 격리](scripts/research-diagnostic.mjs)는 기존 20개와 새 2개만 허용한다. 일반 빌드·GUI·앱 DB·연구 원장 형식은 그대로다.
+- [단위 시험](tests/compound07.test.ts) 157건과 [복구 부모](tests/restart07.mjs)·[제한된 자식](tests/restart07-child.mjs)의 강제 종료 8곳을 추가했다. [진행 대장](PROGRESS.md)과 [미확인 조건](ISSUES.md)에 각각 합성 검증 결과와 실제 증명 범위를 구분했다.
+- 되돌릴 때는 첫 개발 단위의 미커밋 변경을 보존하고 이번 합성 조건·취소 연결·진단·시험·허용 목록 변경만 함께 분리한다. 새 연구 산출물 2개는 별도 보관한 뒤 이전 20개 목록으로 다시 빌드한다. 사용자 자료·과거 기록·설치 후보·VM은 유지한다.
+
+### 2027-01-01 · C-2 07-2 합성 사건 관측과 거절 시험
+
+- [관측기](src/qualification/observation.ts), [경로별 사건](src/qualification/observed-events.ts), [한도·크레딧 검사](src/qualification/observed-usage.ts)를 추가했다. 네 실행 경로의 합성 부분집합만 처리한다. 실제 응답 수집·권한 발행·DB 저장 코드를 추가하지 않았다.
+- [진단](src/qualification/diagnose.ts), [연구 빌드](scripts/research-build.mjs), [격리 진단](scripts/research-diagnostic.mjs)에 반영했다. 일반 빌드, 기존 07-2 시행·정산 계약과 SQLite 스키마는 유지했다.
+- [단위 시험](tests/observation07.test.ts) 111건과 연구 복구 [부모](tests/restart07.mjs)·[자식](tests/restart07-child.mjs)의 강제 종료 4곳을 추가했다. 기존 1,538건과 강제 종료 81곳을 포함한 [검증 결과](PROGRESS.md)를 기록하고 [미확인 조건](ISSUES.md)을 구분했다.
+- 되돌릴 때는 `f74f5a9` 이후 변경과 대조해 이번 관측 모듈·시험 및 진단·허용 목록·강제 종료 지점 변경만 함께 분리한다. 연구 빌드에 남은 추가 산출물은 별도 보관한 뒤 기존 17개 목록으로 다시 빌드한다. 사용자 문서·과거 기록·설치 후보·사용자 DB는 유지한다.
+
+### 2027-01-01 · C-2 공식 기술 근거와 07-2 후속 설계
+
+- [18개 항목 대조](reference/C2-Design.md)를 추가해 양사 공개 규격·구현·담당자 답변과 사용자 질의를 구분했다. 기존 T02-L, 07-2 메모리 대역, 08-1 조율 엔진의 재사용 범위와 합성 문서 비교 계획을 기록했다.
+- 계정·구조·개발·시험 기준과 07·08 프롬프트에 합성 사건 검사, 동시 소진·인증 전환 차단, 독립 정산·복구 조건을 연결했다. README, 정책 검토·회신 판정표와 대장에 미확인 범위와 다음 입력문을 반영했다.
+- 앱·의존성·기존 시험 및 실제 권한은 변경하지 않았다. 되돌릴 때는 `f74f5a9`와 대조해 이번 추가 문단·링크만 제거하고 이후 편집이 없는지 확인한 뒤 새 기술 대조 문서를 제외한다. 기존 문의문·과거 기록·사용자 변경은 유지한다.
+
 ### 2027-01-01 · C-2 07-1 공개 정책 검토와 회신 판정 절차
 
 - [경로별 검토](reference/C2-Policy.md), [한·영 초안](reference/C2-Inquiries.md), [회신 판정표](reference/C2-Decision.md)를 추가했다. OpenAI 8문항과 Anthropic 9문항을 단독 사용·교차 전달·청구 차단·정산 근거와 연결했다.

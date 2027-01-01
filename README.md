@@ -135,6 +135,8 @@ Get-ChildItem -LiteralPath .\release -File -Filter *.exe | Get-FileHash -Algorit
 2. [한·영 문의 초안](reference/C2-Inquiries.md)은 아직 발송하지 않았습니다.
 3. 공식 회신이나 개정된 근거가 있으면 [회신 판정 체크리스트](reference/C2-Decision.md)에서 해당 문항과 경로를 확인합니다.
 
+[공식 기술 근거와 기존 구현 대조](reference/C2-Design.md)에서 Review Gate·SDK·인증·한도·재시도의 적용 범위와 [다음 무전송 구현 입력문](prompts/07-qualification.md)을 확인할 수 있습니다. 실제 연동은 계속 잠겨 있습니다.
+
 | 진행 순서 | 작업 범위 |
 |---|---|
 | A. 로컬 애플리케이션 개발 | 01~05와 08-1 대역 통합 |
