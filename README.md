@@ -138,10 +138,10 @@ Get-ChildItem -LiteralPath .\release -File -Filter *.exe | Get-FileHash -Algorit
 **현재 위치는 C구간입니다.** 08-1 `ebce9d8`, 07-2 `090a4a6`과 B 기준선 `5d294bb`에 이어 C-2 무전송 1~3단위의 구현·시험 `cf0c650`과 문서 `48810e5`를 GitHub에 확정했습니다. [기존 검증 기록](PROGRESS.md)은 앱 시험 1,930건과 별도 집계한 SQLite 강제 종료 106곳의 통과를 보여 줍니다. 이 범위의 독립 검토는 종료했습니다.
 
 1. [기술 검토](reference/C2-Policy.md)에서 네 실행 후보와 정책 비교 전용 SIWC의 차이를 확인합니다.
-2. [한·영 문의 초안](reference/C2-Inquiries.md)은 아직 발송하지 않았습니다.
-3. 공식 회신이나 개정된 근거가 있으면 [회신 판정 체크리스트](reference/C2-Decision.md)에서 해당 문항과 경로를 확인합니다.
+2. [공개 사례 여섯 건](reference/C2-Cases.md)에서 확인한 자동 검토 구조와 기존 안전장치, [후속 무전송 설계](reference/C2-Design.md#19-공개-사례의-후속-설계)를 구분합니다.
+3. [한·영 문의 초안](reference/C2-Inquiries.md)은 미발송입니다. [남은 판정 네 가지](reference/C2-Decision.md#남은-판정-네-가지) 중 근거가 달라진 범위만 검토합니다.
 
-[설계 18항](reference/C2-Design.md)의 4번째 단위인 [08-1 합성 문서 두 판본 비교](prompts/08-autonomy.md)는 `48810e5` 이후의 로컬 변경입니다. [최신 일반 후보 제작](prompts/06-release.md)과 [공급사별 근거 확인](prompts/07-qualification.md)은 따로 진행합니다. 설치 시험은 보류 중이고, 양사 실제 T07-A는 BLOCKED입니다.
+[설계 18항](reference/C2-Design.md)의 4번째 단위인 [08-1 합성 문서 두 판본 비교](prompts/08-autonomy.md)는 구현 `a09c634`, 문서 `a198856`으로 확정했습니다. 이 기준선의 기존 무전송 시험은 2,012건, SQLite 강제 종료 검증은 별도 122곳입니다. [일반 후보 제작](prompts/06-release.md)과 [공급사별 근거 확인](prompts/07-qualification.md)은 따로 진행합니다. 설치 시험은 보류 중이고, 양사 실제 T07-A는 BLOCKED입니다.
 
 | 진행 순서 | 작업 범위 |
 |---|---|

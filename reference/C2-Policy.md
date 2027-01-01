@@ -2,6 +2,8 @@
 
 **2027-01-01 공개 자료 검토 완료 · 실제 T07-A BLOCKED · 문의 미발송**
 
+**추가 조사 결론 · `a198856`**　[공식 문서·담당자 공개 답변·공개 구현·사용자 제보](C2-Cases.md)를 나눠 대조했다. 단독 CLI 자동 실행과 두 프로그램 사이의 검토·수정·재검토 구조는 기술적으로 확인했다. 공개 사례로는 사무 자료 자동 전송 허가나 건별 무차감을 확정할 수 없다. [남은 판정 네 가지](C2-Decision.md#남은-판정-네-가지) 외에 같은 질문을 반복하지 않는다. 아래는 최초 검토 기록이다.
+
 기준선 `5d294bb` · [계정 정책](../ACCOUNT_POLICY.md) · [한·영 문의문](C2-Inquiries.md) · [회신 판정표](C2-Decision.md)
 
 **추가 기술 대조 · 2027-01-01**　[공개 규격과 현행 구현 비교](C2-Design.md)에서 Review Gate, 두 SDK, 원본 도구의 인증·한도·재시도와 08-1의 차이를 확인한다. 공개 기능과 담당자 답변의 적용 범위를 구분했다. 아래 다섯 경로의 자격 판정과 문의 상태는 유지한다.
@@ -57,3 +59,9 @@
 **동시 소진**　잔량 조회 뒤 IDE가 마지막 포함량을 사용하고 그 직후 앱의 요청이 접수되는 순서를 가정한다. 이때와 진행 중인 턴·내부 추가 요청에서도 잔액이나 다른 결제원으로 전환되지 않아야 한다. 앱의 사후 중단과 실제 공급사의 사전 거절을 따로 판정한다. 실제 한도 소진이나 결제를 유발해 확인하지 않는다.
 
 **다음 판단**　[회신 판정표](C2-Decision.md)에서 문서상 허용과 현장 집행·검증을 구분한다. 공식 문서의 명확한 개정 또는 범위가 일치하는 회신이 있으면 관련 항목만 갱신한다. 문의 발송, 계정 조회, 실행기 개발 및 실제 시험은 각각 별도 요청 범위다. 기존 [연구 절차](ResearchGate.md)와 [자료 색인](Sources.md)은 당시 기록으로 보존한다.
+
+## 5. 경로별 적용 한계
+
+- **Codex CLI와 기존 App Server**　[기존 로컬 앱의 인증 계속 사용](https://learn.chatgpt.com/docs/app-server#auth-endpoints)과 비대화형 처리 지원을 확인했다. 기존 조회에서 사무 추론으로 목적을 바꾸거나 한 경로의 한도 관측을 다른 경로의 차감 방지 증거로 쓰지 않는다. [고객지원의 별도 앱 등록 답변](https://community.openai.com/t/independent-native-oauth-public-client-registration-request-for-agent/1389585)은 SIWC 관련이다. 기존 CLI 자격을 앱이 직접 재사용하지 않는다.
+- **Claude Code CLI와 Agent SDK**　[원본 프로그램에 본인이 로그인](https://code.claude.com/docs/en/legal-and-compliance)하는 경우와 [타인에게 구독 인증을 제공하는 SDK 제품](https://code.claude.com/docs/en/agent-sdk/overview)을 나눈다. [비대화형 인증 순서](https://code.claude.com/docs/en/authentication#authentication-precedence)에서 환경 API 키가 있으면 해당 키가 구독 로그인에 우선한다. 로그인 만료 전에도 발생할 수 있다. [제3자 도구 정책](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account)상 사용 크레딧이 필요하거나 차감될 수 있는 방식은 제외한다.
+- **전달과 비용**　[공개 사례 1~6](C2-Cases.md)은 위험 조건과 검토 흐름을 설계하는 근거다. 공식 답변을 재인용한 글이나 당사자의 정산 이의 제기를 사업자의 개별 실행 허가·이중 청구 인정으로 해석하지 않는다.

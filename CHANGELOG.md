@@ -4,6 +4,44 @@
 
 ## 미출시 앱
 
+### 2027-01-02 · C-2 19항 복합 관측 P0 보완
+
+- [복합 검사](src/qualification/compound.ts)를 이력 조회 직전과 직후에 적용한다. 양쪽 실행 조건·비용·경보·요청 계수와 공유 승인을 대조한다. 최초 위험에 즉시 양쪽을 취소하며 같은 객체가 정상화되거나 조회가 실패해도 앞선 원인과 실행별 차감 증거를 보존한다. 승인 발급, 독립 정산, SQLite 확정 권한과 스키마는 그대로다.
+- [Claude CLI·SDK 합성 시험](tests/selection07.test.ts) 24건과 [복구 부모](tests/restart07.mjs)·[제한된 자식](tests/restart07-child.mjs)의 강제 종료 10곳을 추가했다. [진행 대장](PROGRESS.md)에 전후 결과를, [이슈](ISSUES.md)에 진단 개선 2건을 남겼다.
+- 되돌릴 때는 19항 1~4단위를 유지한 채 위 구현·시험 네 파일에서 이번 보완분만 복원하고 연구 빌드를 다시 만든다. 기존 원장과 사용자 기록은 보존한다. 복귀 시 이 P0를 다시 열고 재검증 전까지 해당 후보 확정을 보류한다.
+
+### 2027-01-02 · C-2 08-1 검토 진전 표시
+
+- [진단 모듈](src/core/review-progress.ts)을 추가해 역할별 누락, 표현 변화, 원자료로 확인한 수정·새 근거와 남은 이견을 구분했다. [공동조율](src/renderer/Panels.tsx)과 [표시 양식](src/renderer/style.css)에 회차별 결과를 연결했다. 새 버튼·자동 종료 규칙·원장 필드·상대 전달 항목은 추가하지 않았다.
+- [일반 컴파일 대상](tsconfig.build.json)과 [일반 허용 목록](scripts/local-build.mjs)에 복구 시험에서도 불러올 진단 모듈 한 개를 추가했다. 화면은 기존 렌더러 번들에서 사용한다. 연구 빌드와 설치 후보는 변경하지 않았다.
+- [신규 시험](tests/review-progress08.test.ts) 45건, [일반 복구](tests/restart.mjs)와 [시험 자식](tests/restart.e2e.mjs)에 강제 종료 4곳, [예산·공지](tests/collaboration.e2e.mjs)와 [문서 비교](tests/flows.e2e.mjs)에 화면 확인을 추가했다. [설계](reference/C2-Design.md), [개발 계획](DEVELOPMENT_PLAN.md), [시험 계획](TEST_PLAN.md), 진행 대장과 이슈에 결과를 반영했다.
+- 되돌릴 때는 이 단위에서 추가한 진단·화면·시험·일반 빌드 목록과 관련 문서만 함께 복원한다. 새 진단 파일이 남은 기존 `dist`는 별도 보존하고 빈 출력 폴더에서 이전 일반 빌드를 다시 만든다. SQLite 원장, 앞선 1~3단위, 사용자 변경과 설치 후보는 유지한다.
+
+### 2027-01-02 · C-2 07-2 지연 정산과 정정 복구
+
+- [합성 정산](src/qualification/settlement.ts)과 [계정 이력](src/qualification/usage-history.ts)을 네 연구 경로에 연결했다. [메모리 대역](src/qualification/memory.ts)과 [실행 판정](src/qualification/trial.ts)은 종료 후 미반영과 독립 영수증 귀속을 구분한다. [진단](src/qualification/diagnose.ts)에 미반영 보류와 재송신 0건을 추가했다.
+- [SQLite 원장](src/qualification/journal.ts)은 정정 대상이 처음 기록될 때 같은 거래 안에서 `research_adjustments`를 만든다. 실행의 원판정과 후속 정산을 구분하고 재시작 시 정정 순서·중복·충돌·귀속을 다시 대조한다. 기존 승인 발급과 성공 확정 권한을 유지했다.
+- [신규 시험](tests/settlement07.test.ts) 78건, [복구 부모](tests/restart07.mjs)와 [자식](tests/restart07-child.mjs)에 강제 종료 8곳을 추가했다. [연구 빌드](scripts/research-build.mjs)와 [진단](scripts/research-diagnostic.mjs)의 허용 목록, [최신성 시험](tests/research-current.mjs), 설계·계획·진행·이슈 문서를 맞췄다. 일반 빌드와 의존성은 유지했다.
+- 되돌릴 때는 정정 원장이 포함된 연구 DB를 그대로 보존하고 이전 코드에는 3단위 도입 전 별도 시험 사본을 사용한다. 정정 행과 표를 지우지 않는다. 이 단위의 코드·시험·허용 목록·문서 변경만 함께 되돌린 뒤 연구 빌드를 다시 만든다. 1·2단위와 과거 검증 기록은 보존한다.
+
+### 2027-01-02 · C-2 07-2 Claude 실행 인증원·결제원 검사
+
+- [실행 조건](src/qualification/runtime.ts)에 CLI 비대화형 실행과 SDK 하위 실행의 합성 선택 표본을 추가했다. [자격 판정](src/qualification/policy.ts)과 [단독 대역](src/qualification/trial.ts)에서 요청·로그인·선택·청구 표본의 발행 원본을 대조하고 기존 복합 검사에 거절 사유를 전달한다. [진단](src/qualification/diagnose.ts)에 두 경로의 동시 충돌 및 생성 전 거부 결과를 추가했다.
+- [신규 시험](tests/selection07.test.ts) 152건, [최신성](tests/research-current.mjs) 입력 변경 1종, [복구 부모](tests/restart07.mjs)와 [시험 자식](tests/restart07-child.mjs)에 강제 종료 6곳을 추가했다. [설계](reference/C2-Design.md)·[시험 계획](TEST_PLAN.md)·[개발 계획](DEVELOPMENT_PLAN.md)과 진행 대장·이슈의 상태를 맞췄다.
+- 되돌릴 때는 이번 선택 검사와 진단·시험·문서 차이만 함께 되돌리고 연구 빌드를 다시 만든다. 앞 단위의 한도 이력, 최신성 검사 8종과 강제 종료 127곳, 사용자 변경과 이전 기록은 보존한다. DB 형식·정산 및 성공 확정 권한·일반 빌드·의존성에는 변경이 없다.
+
+### 2027-01-01 · C-2 07-2 한도·잔액 이력 대조
+
+- [연구용 관측기](src/qualification/usage-history.ts)와 [복합 대역](src/qualification/compound.ts)에 합성 계정 이력 비교와 공통 중단을 추가했다. [무전송 진단](src/qualification/diagnose.ts)에 동시 감소와 초기화 후 반영을 표시한다. 기존 승인 발급, 정산, SQLite 확정, 일반 앱과 자동 협업 코드는 유지했다.
+- 연구 빌드·진단의 허용 목록과 입력 지문, [최신성 시험](tests/research-current.mjs), [복구 부모](tests/restart07.mjs)와 [시험 자식](tests/restart07-child.mjs)을 맞췄다. 신규 오류 주입 72건과 강제 종료 5곳을 추가했다. [진행 대장](PROGRESS.md)에 동일 후보 회귀 결과와 중지 지점을 기록했다.
+- 되돌릴 때는 이번에 추가한 관측기·시험 및 연결 부분과 연구 허용 목록·지문 검사를 한 묶음으로 되돌린 뒤 연구 빌드를 다시 만든다. 이번 상태 기록만 구분해 정리하고 `a198856` 이후 기존 문서 변경, 과거 기록, 사용자 자료와 실행 DB는 유지한다. DB 형식과 의존성은 바꾸지 않았다.
+
+### 2027-01-01 · C-2 공개 사례 대조와 후속 설계
+
+- `a198856` 기준으로 [사례 대조표](reference/C2-Cases.md)를 추가했다. [판정표](reference/C2-Decision.md)에서 공식 문서·담당자 공개 답변·공개 구현·사용자 보고가 입증하는 범위를 나누고 기존 문의 17개와 잔여 조건 네 가지를 연결했다. 한·영 문의 원문은 보존했다.
+- [개발 계획](DEVELOPMENT_PLAN.md)과 [시험 계획](TEST_PLAN.md)에 조사 종료 기준과 후속 무전송 설계 네 건을 반영했다. 07·08 프롬프트에서 완료된 인수와 이후 선택할 범위를 구분했다. 앱·의존성·설치 후보·실행 권한은 변경하지 않았다.
+- 되돌릴 때는 `a198856`과 비교해 이번 문서 차이만 역으로 적용한다. 새 사례 문서는 추가 참조와 후속 편집이 없는지 확인한 뒤 별도 보존한다. 사용자 변경, 과거 시험 이력, 설치 자료와 실행 DB는 그대로 둔다.
+
 ### 2027-01-01 · 08-1 문서 비교 인수 지적 3건
 
 - [저장 계약](src/core/room.ts)과 [세션](src/main/session.ts)에서 승인 철회·취소의 대상을 보존한다. [SQLite](src/storage/sqlite.ts)는 두 기록 경로를 함께 막는 잠금에 대비해 DB 옆에 프로젝트별 중단 표식을 배타 생성한다. 승인 원문·답변을 기록하지 않는다. 단계별 중단과 종료 미확정 판정은 기존 원장으로 처리한다.
