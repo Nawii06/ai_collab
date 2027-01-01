@@ -62,7 +62,7 @@ export function Settings(props: Options) {
     </>}
     {page === "역할" && <>
       <RolePicker id="settings-assignment" value={assignment} change={assign} disabled={!props.editable} />
-      <p>자동 배정은 예산을 GPT에, 안내문을 Claude에 맡깁니다. 다른 쪽이 검토하며 두 창의 위치는 고정됩니다.</p>
+      <p>자동 배정은 예산을 GPT에, 안내문과 문서 비교를 Claude에 맡깁니다. 다른 쪽이 검토하며 두 창의 위치는 고정됩니다.</p>
       <label className="line">최대 조율 회차
         <select id="max-rounds" disabled={!props.editable || !!props.manual} value={rounds}
           onChange={e => setRounds(e.target.value === "1" ? 1 : 2)}>

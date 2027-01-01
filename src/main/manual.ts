@@ -109,6 +109,7 @@ export function isManualAction(v: unknown): v is ManualAction {
 
 function makePlan(input: ManualStart, taskId: string, revision: number, writer: Provider): HandoffPlan {
   const source = evidenceFor(input.subject);
+  if (source.type === "comparison") throw new Error("합성 문서 비교는 모의 협업 전용입니다.");
   const data: HandoffData = source.type === "budget" ? { ...source, kind: "budget" } :
     { kind: "notice", original: source.original, extension: source.extension, approved: effectiveNotice(source) };
   const allowed: ManualField[] = data.kind === "budget"
@@ -224,7 +225,7 @@ function verify(view: ManualView): string | null {
     return `${result.eligible}명, ${won(result.amount)} · 취소분 ${won(result.reduction)} 감소 · ` +
       `(${source.applicants} - ${source.cancelled}) × ${won(source.unitPrice)}`;
   }
-  if (!effectiveNotice(source)) return null;
+  if (source.type !== "notice" || !effectiveNotice(source)) return null;
   const notice = makeNotice(source, "extension");
   if (![notice.title, notice.body].every(line => line.includes(source.extension) && !line.includes(source.original))) return null;
   return `변경 기한 ${source.extension} 일치 · ${notice.basis} · 제목 ${notice.title} · 본문 ${notice.body}`;

@@ -212,6 +212,7 @@ export async function runFlows(win, capture, runCollaboration) {
   console.log("T03-B · 중복·정지·재개·취소·재시도·역할 교체·인증·승인·거절 통과");
 
   const baseline = await read(() => window.room.getSnapshot());
+  await testComparisons(win, read, wait, click, status, current);
   await runCollaboration(win, capture);
 
   // 메인에서 합성 출력 하나를 보내 렌더러의 텍스트 처리만 검사한다.
@@ -268,6 +269,118 @@ export async function runFlows(win, capture, runCollaboration) {
   await interruptedHistory(web, read, wait, paused);
   assert.match(completedCounts, /예약 포함 시도 4건 · 실행 확인 4건/, "BUG-088 완료 작업 · " + completedCounts);
   console.log("BUG-088 · 예약·실행 확인 건수 분리, 실행기 진입 전 중단 건수 0건");
+}
+
+// 기존 공지·예산 회귀와 별도로, 작업마다 최초 승인 한 번 이후에는 상태만 관찰한다.
+async function testComparisons(win, read, wait, click, status, current) {
+  async function select(id, value) {
+    assert.ok(await read((id, value) => {
+      const el = document.getElementById(id);
+      if (!el || el.disabled || ![...el.options].some(o => o.value === value && !o.disabled)) return false;
+      el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }, id, value), id + " · " + value);
+  }
+  async function prepare(subject, assignment = "auto", scenario = "normal") {
+    await click("new");
+    await wait("문서 비교 선택", () => !!document.querySelector("#subject"));
+    await select("subject", subject);
+    await select("assignment", assignment);
+    await select("scenario", scenario);
+    await click("workflow-cross");
+    await wait("문서 비교 준비", () => document.querySelector("#mode option[value=handoff]")?.disabled &&
+      document.querySelector("[data-testid=comparison-source]")?.innerText.includes("제3항·제4항·제5항") &&
+      !document.querySelector("[data-testid=run]")?.disabled);
+  }
+  await prepare("comparison");
+  await read(() => document.querySelector("button.file").click());
+  await wait("두 판본 미리보기", () => document.querySelectorAll("[data-testid=comparison-preview] tbody tr").length === 3);
+  assert.ok(await read(() => {
+    const text = document.querySelector("dialog").innerText;
+    return ["제4항", "12일", "19일", "A1 2쪽", "B1 2쪽"].every(t => text.includes(t)) && !text.includes("제2항");
+  }));
+  await read(() => document.querySelector("dialog button").click());
+  await wait("비교 자료 닫기", () => !document.querySelector("dialog"));
+  await click("share-edit-codex");
+  await select("share-minutes-codex", "2");
+  await click("share-exclude-codex-1");
+  await wait("비교 방향별 차단", () => document.querySelector("[data-testid=run]").disabled &&
+    document.querySelector("[data-testid=share-blocked]")?.innerText.includes("GPT → Claude 필수 항목 누락 · 조항"));
+  await click("share-exclude-codex-1");
+  await clickConsent(win.webContents, "run", true);
+  await status("completed");
+  const work = await current();
+  assert.equal(work.subject, "comparison");
+  assert.equal(work.task.assignment, "auto");
+  assert.equal(work.task.writer, "claude");
+  assert.equal(work.grant.directions.codex.minutes, 2);
+  assert.equal(work.grant.directions.claude.minutes, 5);
+  assert.equal(work.calls, 4);
+  assert.equal(work.events.filter(e => e.source === "user").length, 0);
+  assert.ok(work.automation.overlapMs > 0);
+  assert.deepEqual(work.comparison.rows.map(row => row.clause), ["제4항", "제5항"]);
+  assert.ok(await read(() => {
+    const diff = document.querySelector(".agreement .comparison-table");
+    return diff && ["제4항", "12일", "19일", "A1 2쪽", "B1 3쪽"].every(t => diff.innerText.includes(t)) &&
+      document.querySelector(".outcome")?.innerText.includes("문서 비교 완료") &&
+      document.querySelector(".comparison-added")?.innerText.includes("누락 보완 제4항") &&
+      document.querySelector(".feed [data-action=confirm]")?.innerText.includes("재검토 확인") &&
+      document.querySelectorAll("[data-testid=independent-comparison]").length === 2 &&
+      document.querySelectorAll("[data-testid=received-comparison]").length === 2 &&
+      !document.querySelector("[data-testid=open-copy],#approval") &&
+      !/제2항|비공개 표식|실제 지급 명단/.test(document.body.innerText);
+  }), "문서 비교 결과·누락·재검토 표시");
+  await click("zoom-coordination");
+  await wait("비교 확대", () => document.querySelector("[data-testid=zoom-coordination]").ariaPressed === "true" &&
+    document.querySelector(".agreement .comparison-table").checkVisibility());
+  await click("zoom-coordination");
+  win.setContentSize(680, 760);
+  await wait("비교 탭", () => document.querySelectorAll("[role=tab]").length === 4);
+  await read(() => document.querySelectorAll("[role=tab]")[1].click());
+  await wait("비교표 복원", () => document.querySelector(".agreement .comparison-table").checkVisibility());
+  win.setContentSize(1240, 760);
+  await wait("비교 3열", () => document.querySelectorAll("[role=separator]").length === 3);
+  assert.deepEqual(await current(), work);
+
+  await prepare("comparisonB", "codex");
+  await click("run");
+  await status("completed");
+  const manual = await current();
+  assert.equal(manual.task.writer, "codex");
+  assert.equal(manual.task.assignment, "manual");
+  assert.equal(manual.calls, 4);
+  assert.equal(manual.comparison.rows.find(r => r.clause === "제4항").after, "26일");
+  assert.ok(await read(() => document.querySelector(".outcome").innerText.includes("26일") &&
+    document.querySelector("[data-panel=codex] .chip").innerText === "작성자"));
+
+  await prepare("deadlineOnly");
+  await click("run");
+  await status("completed");
+  const single = await current();
+  assert.equal(single.calls, 4);
+  assert.deepEqual(single.comparison.rows, [
+    { clause: "제4항", from: "A1 2쪽", to: "B1 2쪽", before: "12일", after: "19일" },
+  ]);
+  assert.ok(await read(() => document.querySelector(".comparison-added")?.innerText.includes("누락 보완 제4항") &&
+    document.querySelectorAll(".agreement .comparison-table tbody tr").length === 1));
+  await prepare("identical");
+  await click("run");
+  await status("completed");
+  assert.ok(await read(() => document.querySelector(".agreement")?.innerText.includes("변경 없음")));
+  for (const [subject, scenario, message] of [
+    ["comparison", "wrong", "검증 실패"], ["ambiguous", "normal", "기준일 미결"],
+    ["semantic", "normal", "의미 해석 미결"],
+  ]) {
+    await prepare(subject, "auto", scenario);
+    await click("run");
+    await status("waiting_decision");
+    assert.ok(await read(message => document.querySelector("#approval")?.innerText.includes(message) &&
+      !document.querySelector("[data-testid=decision-verified],.outcome,.agreement"), message), message);
+    await click("stop");
+    await status("cancelled");
+  }
+  console.log("08-1 문서 비교 · 판본·방향별 승인, 자동·직접 배정, 누락 수정과 재검토, 동일·미결·검증 실패, 확대·탭 복원 통과");
 }
 
 // 예약 직후 중단된 작업은 예산을 소비해도 대역 실행 확인 건수는 0이다. 렌더러 사본만 교체한다.

@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import type { Provider, Status } from "../core/contracts.ts";
 import { canStartNewTask } from "../core/room.ts";
+import { isComparison, comparisonFields } from "../core/comparison.ts";
 import { canRetryReview, formatSummary, hasScope, remainingMs, revocable } from "../core/collaboration.ts";
 import type { ApprovalInput, ContinueInput, CreateInput, DecisionInput, FormatInput, Project, RoomStore, RoomTask, Snapshot, TaskRef, WaitClock } from "../core/room.ts";
 import {
@@ -23,6 +24,10 @@ type StopAction = "pause" | "cancel" | "risk";
 function scopeOf(work: RoomTask): PairScope {
   const { projectId, writer, reviewer, workflow, assignment } = work.task;
   const { taskId, revision, subject, maxAttempts } = work;
+  if (isComparison(subject)) return {
+    projectId, taskId, revision, subject, writer, reviewer, workflow, assignment, maxAttempts,
+    document: work.grant?.document ?? "", fields: comparisonFields().join(","),
+  };
   const fields = subject === "budget" || subject === "budgetB" ? "eligible,amount,basis" : "priority,deadline,basis";
   return { projectId, taskId, revision, subject, writer, reviewer, workflow, assignment, maxAttempts, fields };
 }
@@ -31,6 +36,7 @@ function scopeOf(work: RoomTask): PairScope {
 class ApprovalWindow {
   readonly taskId: string;
   readonly parked = new Set<string>();
+  parkedAs?: string;
   reapproval?: string;
   #wall: number;
   #mono: number | undefined;
@@ -285,9 +291,12 @@ export class Session {
       try {
         this.#store.stageStop(work);
       } catch {
-        // 보조 원장만 쓸 수 없는 경우에도 본 원장의 소유권·기존 중단·사건 검사를 거쳐 중단을 확정한다.
-        // 둘 다 실패하면 호출자가 세션을 잠근다. 실행 요청을 다시 보내지 않는다.
-        return this.#store.save(work);
+        // 본 기록까지 막히거나 그 도중 종료해도 취소·공유 철회를 잊지 않는다.
+        const reason = work.stopIntent === "cancel" ? cancelled : work.error;
+        if (reason) this.#hold(reason, work);
+        this.#store.save(work);
+        this.#store.recoverHold();
+        return;
       }
     }
     this.#store.save(work);
@@ -415,9 +424,18 @@ export class Session {
     this.#revoke(provider, risks[reason], ref, reason);
   }
 
-  #hold(reason: string) {
+  #hold(reason: string, ref?: TaskRef) {
+    // 프로젝트 전환 직전에 받은 승인 철회도 정상 조회 때와 동일한 소유권으로 묶는다.
+    if (ref) {
+      for (const state of this.#windows.values()) {
+        if (state.taskId === ref.taskId && state.parked.has(ref.attemptId) && state.parkedAs) {
+          ref = { taskId: ref.taskId, attemptId: state.parkedAs };
+          break;
+        }
+      }
+    }
     // 파일 자체가 쓰기 불능이어도 SQLite 일괄 기록은 끝까지 시도한다.
-    try { this.#store.hold(reason); } catch { /* 본 기록 실패 시 세션 잠금 */ }
+    try { this.#store.hold(reason, ref); } catch { /* 본 기록 실패 시 세션 잠금 */ }
   }
 
   #revoke(provider: Provider | "clock", detail: RiskDetail, ref?: TaskRef, signal?: PairRisk) {
@@ -425,6 +443,7 @@ export class Session {
     const locked = !!this.#storageError;
     const targets: RoomTask[] = [];
     let active: RoomTask | undefined;
+    let owner = ref;
     try {
       // 잠금이 풀린 직후 새 신호가 먼저 도착해도 최초의 공통 철회를 우선 확정한다.
       // 여전히 쓰기 불능이면 후발 사유로 교체하지 않고 같은 세션 잠금을 유지한다.
@@ -436,6 +455,7 @@ export class Session {
       const source = ref && candidates.find(w => w && w.taskId === ref.taskId &&
         (w.attemptId === ref.attemptId || this.#window(w).parked.has(ref.attemptId)));
       if (ref && !source) return;
+      if (source) owner = source;
       const local = provider !== "clock" && (detail === risks.approval || detail === risks.deadline || detail === risks.protocol);
       for (const work of candidates) {
         if (!work || !revocable(work) || (local && source && source !== work)) continue;
@@ -465,7 +485,7 @@ export class Session {
         this.#store.stageStops(targets);
         staged = true;
       } catch {
-        this.#hold(riskMessage(provider, detail));
+        this.#hold(riskMessage(provider, detail), owner);
         // 보조 원장 장애 시에도 아래의 일괄 본 기록 한 번으로만 대체한다.
       }
       if (!locked || !staged) this.#store.saveStops(targets);
@@ -477,7 +497,7 @@ export class Session {
       }
     } catch {
       // 배타 잠금이면 첫 원장 조회부터 실패한다. 조회 전파가 막혀도 공통 신호를 잊지 않는다.
-      this.#hold(riskMessage(provider, detail));
+      this.#hold(riskMessage(provider, detail), owner);
       throw this.#halt(active);
     }
   }
@@ -558,6 +578,11 @@ export class Session {
           catch { throw this.#halt(); }
           // 원장 확인과 진입 기록에 걸린 시간도 최초 승인 한도에 포함한다.
           if (!this.#checkPair(current)) throw new CliFailure("cancelled");
+          if (isComparison(current.subject) && (job.document !== current.grant?.document ||
+              job.evidence.type !== "comparison" || job.evidence.binding !== current.grant?.document)) {
+            this.#blockPair(current, job.provider, risks.approval);
+            throw new CliFailure("cancelled");
+          }
         };
         const reply = await mockAnswer(job, fail, signal, undefined, {
           beforeStart: () => check(false),
@@ -636,6 +661,7 @@ export class Session {
         try {
           pauseWork(work, true, hasScope(work) ? this.#window(work).sample : undefined);
           this.#store.save(work);
+          if (revocable(work)) this.#window(work).parkedAs = work.attemptId;
           this.#current = work;
         } catch (error) {
           if (!(error instanceof ResponseClockError && error.reversed)) throw error;

@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import type { CreateInput, RoomBridge, Snapshot } from "../src/core/room.ts";
 import { defaultSharing } from "../src/core/collaboration.ts";
+import * as comparison from "../src/core/comparison.ts";
 import { allowResource, commands, dispatchRoom } from "../src/main/ipc.ts";
 import * as presentation from "../src/renderer/presentation.ts";
 
@@ -420,6 +421,7 @@ test("BUG-076 제공자 영역 | 미실행·재예약 대기 식별자를 실제
   runInNewContext(outputText, { exports: panels, require(name: string) {
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
     if (name === "./presentation.ts") return presentation;
+    if (name === "../core/comparison.ts") return comparison;
     return {};
   } });
   const render = (attempts: object[]) => panels.ProviderPanel({ provider: "codex", writer: "codex", subject: "budget",
@@ -429,6 +431,27 @@ test("BUG-076 제공자 영역 | 미실행·재예약 대기 식별자를 실제
   assert.ok(!render([{ provider: "claude", attemptId: ref.attemptId }]).includes(expected));
   assert.ok(!render([{ provider: "codex", attemptId: input.requestId }]).includes(expected));
   assert.ok(render([{ provider: "codex", attemptId: ref.attemptId }]).includes(expected));
+});
+
+test("08-1 문서 | 최초 조작에 연결한 판본·방향별 기한을 바꾸거나 승인을 재사용할 수 없다", async () => {
+  const { room, press, forwarded, field } = consentHarness(null);
+  const sharing = defaultSharing("comparison");
+  const draft = { ...input, projectId: "project-a", subject: "comparison", maxRounds: 1, sharing,
+    document: comparison.comparisonSource("comparison").binding } as const;
+  const scope = ["mock", "project-a", "comparison", "auto", "codex", "cross", 1, "normal",
+    ...[sharing.codex, sharing.claude].map(g => [g.approved, g.fields, g.minutes]), draft.document, input.requestId];
+  field.dataset.authority = JSON.stringify(scope);
+  press("run", scope, false);
+  await assert.rejects(room.createTask(draft));
+  press("run", scope);
+  await assert.rejects(room.createTask({ ...draft, document: comparison.comparisonSource("comparisonB").binding }));
+  press("run", scope);
+  await assert.rejects(room.createTask({ ...draft, sharing: { ...sharing, claude: { ...sharing.claude, minutes: 1 } } }));
+  assert.equal(forwarded.length, 0);
+  press("run", scope);
+  await room.createTask(draft);
+  await assert.rejects(room.createTask(draft));
+  assert.equal(forwarded.length, 1);
 });
 
 for (const mode of ["mock", "handoff"] as const) {

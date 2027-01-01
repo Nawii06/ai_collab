@@ -7,8 +7,9 @@ import {
   cancelled, clockRisk, knownRisk, lostExecution, markUncertain, riskMessage, risks, startStopping, stop, unconfirmed,
 } from "../core/room-state.ts";
 import { hasScope, revocable } from "../core/collaboration.ts";
+import { isComparison } from "../core/comparison.ts";
 import type { ManualView } from "../core/manual.ts";
-import { canStartNewTask, type ManualRecord, type Project, type RoomStore, type RoomTask } from "../core/room.ts";
+import { canStartNewTask, type ManualRecord, type Project, type RoomStore, type RoomTask, type TaskRef } from "../core/room.ts";
 import { attemptRow, ledger, project, readWork, unknownLegacy, verifyUpdate, type Work } from "./ledger.ts";
 
 const allTasks = "SELECT task_id, project_id, request_id, snapshot FROM tasks ORDER BY rowid";
@@ -110,6 +111,47 @@ function held(db: DatabaseSync): string | undefined {
   const reason = readFileSync(file, "utf8");
   if (!sharedReasons.has(reason)) throw invalidGroup();
   return reason;
+}
+
+// 두 원장에 같은 잠금이 걸릴 때만 사용한다. 파일 이름은 고정하고 업무 내용은 남기지 않는다.
+// 취소 후 승인 철회가 도착해도 먼저 남긴 기록을 덮어쓰지 않는다.
+const projects = ["project-a", "project-b"] as const;
+const localReasons = [riskMessage("codex", risks.approval), riskMessage("claude", risks.approval)];
+const localSlots = ["risk", "cancel"] as const;
+const localMemory = new WeakMap<DatabaseSync, Map<string, string>>();
+function ownerOf(work: RoomTask, previous = work.events.at(-1)!.eventId) {
+  return { projectId: project(work.task.projectId), taskId: work.taskId, attemptId: work.attemptId,
+    revision: work.revision, previous };
+}
+function localRecord(db: DatabaseSync, id: Project, intent: StopFence["intent"]) {
+  const suffix = "." + id + "." + intent + "-hold";
+  const path = db.location();
+  const read = () => {
+    if (!path) return localMemory.get(db)?.get(suffix);
+    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (!info) return;
+    if (!info.isFile() || info.nlink !== 1 || !info.size || info.size > 1024) throw invalidGroup();
+    return readFileSync(path + suffix, "utf8");
+  };
+  return { read,
+    create(value: string) {
+      if (read() !== undefined) return;
+      if (path) writeFileSync(path + suffix, value, { flag: "wx", flush: true });
+      else {
+        if (!localMemory.has(db)) localMemory.set(db, new Map());
+        localMemory.get(db)!.set(suffix, value);
+      }
+      if (read() !== value) throw invalidGroup();
+    },
+    remove(value: string) {
+      if (read() !== value) throw invalidGroup();
+      if (path) unlinkSync(path + suffix);
+      else localMemory.get(db)?.delete(suffix);
+    },
+  };
+}
+function pendingLocal(db: DatabaseSync) {
+  return projects.some(id => localSlots.some(intent => localRecord(db, id, intent).read() !== undefined));
 }
 
 // 손상된 원장 행이나 임의 격리 표식으로 최신 작업을 가릴 수 없도록 작업부터 조회한다.
@@ -253,7 +295,7 @@ function unconfirmedTask(db: DatabaseSync) {
 }
 
 function checkExecutionWritable(db: DatabaseSync) {
-  if (held(db)) throw invalidGroup();
+  if (held(db) || pendingLocal(db)) throw invalidGroup();
   const { fences, cleanup } = readPending(db);
   if (fences.size || cleanup.size || unconfirmedTask(db)) throw new Error("중단 또는 종료 미확정 상태를 확인하세요.");
 }
@@ -303,6 +345,19 @@ function verifyLedger(db: DatabaseSync, work: Work) {
     throw new Error("시도 원장이 작업 기록과 일치하지 않습니다.");
   }
   verifyEvents(db, work);
+  // compare/v1부터는 과거 성공도 모두 진입 증거가 필요하다. 실행 중인 슬롯만
+  // 대조하면 재개·수정 예약·최종 확정 사이에 사라진 이전 증거를 놓친다.
+  if (!("mode" in work) && isComparison(work.subject) && work.attempts.some(a => a.status === "succeeded")) {
+    if (db.prepare(`SELECT name FROM sqlite_schema WHERE
+      (type='table' AND name='execution_proof') OR
+      (type='index' AND name='execution_proof_v1' AND tbl_name='attempts')`).all().length !== 2) throw invalidRun();
+    const proof = db.prepare("SELECT entered FROM execution_proof WHERE attempt_id=?");
+    for (const a of work.attempts) {
+      if (a.status !== "succeeded") continue;
+      const rows = proof.all(a.attemptId);
+      if (rows.length !== 1 || rows[0]?.entered !== 1) throw invalidRun();
+    }
+  }
 }
 
 // 변경 건수가 맞아도 후속 명령으로 앞선 기록이 바뀔 수 있어 마지막 쓰기 뒤 다시 대조한다.
@@ -450,6 +505,13 @@ function initialize(db: DatabaseSync, existing: boolean) {
 export class SqliteStore implements RoomStore {
   readonly #db: DatabaseSync;
   readonly copies: CopyLedger;
+  // 배타 잠금으로 첫 조회도 막히는 경우에 대비해 마지막 확정 시점의 식별자만 기억한다.
+  readonly #owners = new Map<Project, ReturnType<typeof ownerOf>>();
+
+  #remember(id: Project, work: Work | null) {
+    if (work && !("mode" in work) && revocable(work)) this.#owners.set(id, ownerOf(work));
+    else this.#owners.delete(id);
+  }
 
   constructor(filename: string | DatabaseSync) {
     // 신규 경로에서만 빈 저장소를 만든다. 손상된 기존 파일이나 연결된 다른 파일을 초기화하지 않는다.
@@ -533,14 +595,23 @@ export class SqliteStore implements RoomStore {
   }
 
   hasUnconfirmed() {
-    if (held(this.#db)) return true;
+    if (held(this.#db) || pendingLocal(this.#db)) return true;
     const { cleanup, fences } = readPending(this.#db);
     readRun(this.#db);
     return cleanup.size > 0 || fences.size > 0 || unconfirmedTask(this.#db);
   }
 
-  hold(reason: string) {
+  hold(reason: string, ref?: TaskRef) {
     const db = this.#db;
+    if (reason === cancelled || localReasons.includes(reason)) {
+      if (held(db)) return; // 선행 공통 철회를 우선한다.
+      const intent = reason === cancelled ? "cancel" : "risk";
+      for (const owner of this.#owners.values()) {
+        if (ref && (ref.taskId !== owner.taskId || ref.attemptId !== owner.attemptId)) continue;
+        localRecord(db, owner.projectId, intent).create(JSON.stringify({ ...owner, reason }));
+      }
+      return;
+    }
     if (!sharedReasons.has(reason) || held(db)) return;
     const path = db.location();
     if (path) writeFileSync(path + ".risk-hold", reason, { flag: "wx", flush: true });
@@ -550,6 +621,37 @@ export class SqliteStore implements RoomStore {
 
   recoverHold() {
     const db = this.#db;
+    // 중단 의도를 SQLite로 넘기기 전에 종료되면 다음 열기에서 다시 대조한다.
+    // 본 기록만 성공한 경우에도 직전 사건과 중단 사유가 일치해야 표식을 지운다.
+    for (const id of projects) for (const intent of localSlots) {
+      const slot = localRecord(db, id, intent);
+      const value = slot.read();
+      if (value === undefined) continue;
+      const work = checkedLatest(db, id);
+      if (!work || "mode" in work || !work.grant) throw invalidGroup();
+      const applied = work.stopIntent === intent || (intent === "cancel" && work.stopIntent === "risk");
+      // 취소를 이미 저장한 실행기의 정리 단계에서 같은 취소가 반복될 수 있다.
+      // 이때도 실행 표식을 직접 해제하지 않고 #recoverStops에서 미확정을 판정한다.
+      const owners = [ownerOf(work)];
+      if (applied && work.events.length >= 2) owners.push(ownerOf(work, work.events.at(-2)!.eventId));
+      const reason = (intent === "cancel" ? [cancelled] : localReasons)
+        .find(r => owners.some(owner => value === JSON.stringify({ ...owner, reason: r })));
+      if (!reason) throw invalidGroup();
+      if (applied) {
+        if (intent === "risk" && work.error !== reason) throw invalidGroup();
+      } else {
+        if (!revocable(work)) throw invalidGroup();
+        const prior = this.pendingStop(work.taskId);
+        if (prior?.intent !== "risk" && prior?.intent !== intent) {
+          stop(work, reason, intent === "risk" ? "system" : "user");
+          this.stageStop(work);
+        }
+        const saved = this.pendingStop(work.taskId);
+        if (!saved || (saved.intent !== "risk" && saved.intent !== intent) ||
+            (intent === "risk" && saved.reason !== reason && prior?.intent !== "risk")) throw invalidGroup();
+      }
+      slot.remove(value);
+    }
     const reason = held(db);
     if (!reason) return;
     const pending = readPending(db);
@@ -846,10 +948,16 @@ export class SqliteStore implements RoomStore {
       }
       if (verifyProjects) verifyProjectLedgers(db);
     });
+    for (const { projectId, next } of entries) this.#remember(projectId, next);
   }
 
   #write(next: Work, projectId: Project, snapshot: string, fences: Map<string, StopFence>, stopsOnly: boolean) {
     const db = this.#db;
+    // 다른 연결에 아직 보이는 옛 작업으로 대기·재개·완료를 덮어쓸 수 없다.
+    for (const intent of localSlots) {
+      if (localRecord(db, projectId, intent).read() !== undefined &&
+          ("mode" in next || (next.stopIntent !== "risk" && next.stopIntent !== intent))) throw invalidGroup();
+    }
     const { taskId, requestId } = next;
     const current = db.prepare(latest).get(projectId);
     const row = db.prepare("SELECT * FROM tasks WHERE task_id = ?").get(taskId);
@@ -904,6 +1012,7 @@ export class SqliteStore implements RoomStore {
     if (row?.mode !== "mock") return null;
     const work = readWork(row);
     if ("mode" in work || work.legacy) throw new Error("모의 작업 기록이 일치하지 않습니다.");
+    this.#remember(project(projectId), work);
     return work;
   }
 

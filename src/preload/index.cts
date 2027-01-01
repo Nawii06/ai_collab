@@ -41,7 +41,8 @@ if (window === window.top) {
     const subject = input.subject ?? "budget";
     consume("run", [manual ? "handoff" : "mock", input.projectId, subject, input.assignment, input.writer,
       input.workflow, input.maxRounds, input.scenario, ...(manual ? [input.aliases.codex, input.aliases.claude]
-        : rules.map(rule => [rule.approved, rule.fields, rule.minutes])), input.requestId], input.request);
+        : rules.map(rule => [rule.approved, rule.fields, rule.minutes])),
+      ...(!manual && input.document ? [input.document] : []), input.requestId], input.request);
   }
   function approveText(event: Event, id: string, scope: string | undefined, source?: HTMLTextAreaElement) {
     const fieldId = id === "run" ? "request" : id.replace(/-paste$/, "-reply");

@@ -12,6 +12,7 @@ import { Session } from "../dist/main/session.js";
 import { MockProcess } from "../dist/providers/mock-process.js";
 import { CleanupFailure, CliFailure } from "../dist/providers/failure.js";
 import { defaultSharing } from "../dist/core/collaboration.js";
+import { comparisonSource, describeComparison } from "../dist/core/comparison.js";
 import { begin, prepare, startStopping, markUncertain, clockRisk } from "../dist/core/room-state.js";
 import { toolRef } from "../dist/core/tools.js";
 import { ToolDesk } from "../dist/main/tools.js";
@@ -365,6 +366,242 @@ async function interruptedStop() {
 function sample(projectId = "project-a", scenario = "normal") {
   return { requestId: randomUUID(), request: "합성 예산 검산", projectId, assignment: "auto",
     writer: "codex", workflow: "cross", scenario, sharing: defaultSharing("budget") };
+}
+
+// 같은 작업을 독립 비교 → 수정 → 재검토 → 최종 확정 경계에서 연속으로 끊는다.
+// 종료 전 응답과 예약은 유지하되, 복원한 응답을 다음 요청으로 보내기 전에는 매번 재승인한다.
+async function comparisonRecovery() {
+  const comparison = phase.startsWith("compare-");
+  const recovering = prior.startsWith("compare-");
+  if (!comparison && !recovering) return;
+  const binding = comparisonSource("comparison").binding;
+  const chain = ["compare-first", "compare-revised", "compare-reviewed", "compare-complete"];
+  const file = name => join(dir, (chain.includes(name) ? "compare-chain" : name) + ".sqlite");
+  let room;
+  function checkpoint({ current }) {
+    const { status, calls, turns } = current;
+    if ((phase === "compare-reserved" && calls === 2 && !turns.length) ||
+        (["compare-first", "compare-expired"].includes(phase) && turns.length === 2) ||
+        (["compare-revised", "compare-swapped"].includes(phase) && turns.length === 3) ||
+        (phase === "compare-reviewed" && turns.length === 4) ||
+        (phase === "compare-complete" && status === "completed") ||
+        (phase === "compare-revoked" && status === "cancelled")) {
+      // 재검토까지 저장한 작업은 재승인 뒤 최종 검증만 수행한다. 확정까지 계속 계측한다.
+      if (phase === "compare-complete") measure();
+      interrupt(current);
+    }
+    if (phase === "compare-revoked" && status === "running" && turns.length === 2) {
+      room.reportRisk(current.task.reviewer, "approval", ref(current));
+    }
+  }
+  if (recovering) {
+    const previous = saved();
+    const db = new DatabaseSync(file(prior));
+    const snapshot = () => db.prepare("SELECT snapshot FROM tasks WHERE task_id=?").get(previous.taskId).snapshot;
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    assert.deepEqual(JSON.parse(snapshot()), previous);
+    assert.equal(previous.grant.document, binding);
+    assert.equal(previous.subject, "comparison");
+    assert.equal(previous.task.writer, "claude");
+    if (prior === "compare-swapped") {
+      // 같은 중단점에서 검증기 판본·비교 순서·합성 자료를 하나씩 변경한다.
+      for (const document of [binding.replace("/v1:", "/v2:"), binding.replace(":A1:B1:", ":B1:A1:"),
+        comparisonSource("comparisonB").binding]) {
+        assert.notEqual(document, binding);
+        const changed = structuredClone(previous);
+        changed.grant.document = document;
+        const altered = JSON.stringify(changed);
+        assert.equal(db.prepare("UPDATE tasks SET snapshot=? WHERE task_id=?").run(altered, previous.taskId).changes, 1);
+        for (let i = 0; i < 2; i++) assert.throws(() => new SqliteStore(db), /작업 기록/);
+        assert.equal(snapshot(), altered);
+      }
+      await quiet();
+      db.close();
+    } else {
+      const now = Date.now;
+      // 짧은 쪽의 기한이 정확히 끝난 시점에 다시 열어 재승인으로도 기한이 늘지 않게 한다.
+      if (prior === "compare-expired") Date.now = () => previous.grant.issued + 60_000;
+      try { room = new Session(checkpoint, 5, new SqliteStore(db)); } finally { Date.now = now; }
+      const state = room.snapshot(), work = state.current;
+      assert.equal(work.taskId, previous.taskId);
+      assert.equal(work.calls, previous.calls);
+      assert.deepEqual(work.grant, previous.grant);
+      assert.deepEqual(work.turns, previous.turns);
+      assert.deepEqual(work.automation, previous.automation);
+      assert.deepEqual(work.events.slice(0, previous.events.length), previous.events);
+      assert.deepEqual(state.confirmed[work.taskId], previous.attempts.filter(a => a.status === "succeeded").map(a => a.attemptId));
+      assert.throws(() => room.resume(ref(previous)));
+      if (prior === "compare-complete") {
+        assert.deepEqual(work, previous);
+        assert.equal(work.calls, 4);
+        assert.equal(work.rounds, 1);
+        assert.equal(work.events.filter(e => e.renewal === "expired").length, 3);
+        assert.equal(work.events.filter(e => e.renewal && e.renewal !== "expired").length, 3);
+        const review = work.turns.find(t => t.role === "reviewer" && t.phase === "initial");
+        const [, , revision, recheck] = work.turns;
+        assert.equal(revision.replyTo, review.attemptId);
+        assert.equal(recheck.replyTo, revision.attemptId);
+        assert.deepEqual([revision.exchange.action, recheck.exchange.action], ["adopt", "confirm"]);
+        assert.deepEqual(work.comparison, review.answer);
+        assert.deepEqual(work.comparison, revision.answer);
+        assert.deepEqual(work.comparison, recheck.answer);
+        const draft = work.turns.find(t => t.role === "writer" && t.phase === "initial");
+        assert.deepEqual(draft.answer.rows.map(r => r.clause), ["제5항"]);
+        assert.deepEqual(work.comparison.rows, [
+          { clause: "제4항", from: "A1 2쪽", to: "B1 2쪽", before: "12일", after: "19일" },
+          { clause: "제5항", from: "A1 2쪽", to: "B1 3쪽", before: "방문 접수", after: "온라인 접수" },
+        ]);
+      } else if (prior === "compare-expired" || prior === "compare-revoked") {
+        assert.equal(work.calls, 2);
+        assert.equal(work.status, "cancelled");
+        assert.equal(work.stopIntent, "risk");
+        assert.match(work.error, prior === "compare-expired" ? /유효 시간/ : /승인 범위 변경/);
+        assert.equal(state.reapproval, undefined);
+        assert.throws(() => room.resume({ ...ref(work), reapproval: randomUUID() }));
+      } else {
+        assert.equal(work.status, "paused");
+        assert.equal(work.comparison, undefined);
+        assert.ok(state.reapproval);
+        assert.notEqual(work.attemptId, previous.attemptId);
+        assert.throws(() => room.resume(ref(work)), /재승인/);
+        assert.throws(() => room.resume({ ...ref(work), reapproval: randomUUID() }), /재승인/);
+        if (prior === "compare-reserved") {
+          assert.equal(work.calls, 2);
+          assert.ok(work.attempts.every(a => a.status === "interrupted"));
+          assert.deepEqual(state.confirmed[work.taskId], []);
+        } else {
+          assert.equal(phase, chain[chain.indexOf(prior) + 1]);
+          assert.equal(work.calls, 2 + chain.indexOf(prior));
+          assert.equal(work.turns.length, work.calls);
+          assert.deepEqual(work.attempts, previous.attempts);
+          await quiet();
+          assert.deepEqual(room.snapshot(), state);
+          if (prior !== "compare-reviewed") measure();
+          room.resume({ ...ref(work), reapproval: state.reapproval });
+          await delay(5000);
+          assert.fail("재승인 후 문서 비교 중단점 누락");
+        }
+      }
+      await quiet();
+      assert.deepEqual(room.snapshot(), state);
+      room.dispose();
+    }
+    measure();
+  }
+  if (!comparison) return;
+  room = new Session(checkpoint, 5, new SqliteStore(file(phase)));
+  const sharing = defaultSharing("comparison");
+  if (phase === "compare-expired") sharing.codex.minutes = 1;
+  room.create({ ...sample(), writer: "claude", subject: "comparison", request: "합성 두 판본 비교",
+    document: binding, maxRounds: 1, sharing });
+  await delay(5000);
+  assert.fail("문서 비교 중단점 누락");
+}
+
+// 문서 비교의 두 응답 또는 재검토까지 모두 저장한 뒤에만 장애를 주입한다.
+// 각 DB는 독립적이며 복구로 얻은 권한이나 응답을 다음 시험에 사용하지 않는다.
+async function comparisonFaultRecovery() {
+  const file = name => join(dir, name + ".sqlite");
+  const stopping = name => ["fault-compare-codex", "fault-compare-claude", "fault-compare-cancel"].includes(name);
+  const proof = db => db.prepare("SELECT attempt_id FROM execution_proof WHERE entered=1 ORDER BY attempt_id")
+    .all().map(r => r.attempt_id);
+  if (prior.startsWith("fault-compare-")) {
+    const { work, ids, other } = saved();
+    const db = new DatabaseSync(file(prior));
+    const snapshot = () => db.prepare("SELECT snapshot FROM tasks WHERE task_id=?").get(work.taskId).snapshot;
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    assert.deepEqual(JSON.parse(snapshot()), work);
+    assert.deepEqual(proof(db), ids);
+    if (stopping(prior)) {
+      db.close();
+      const cancel = prior === "fault-compare-cancel";
+      assert.equal(work.status, "paused");
+      assert.equal(work.stopIntent, undefined);
+      for (let pass = 0; pass < 2; pass++) {
+        const room = new Session(() => {}, 1, new SqliteStore(file(prior)));
+        const state = room.snapshot();
+        const task = state.current;
+        assert.equal(task.taskId, work.taskId);
+        assert.equal(task.status, "cancelled");
+        assert.equal(task.stopIntent, cancel ? "cancel" : "risk");
+        if (cancel) assert.match(task.events.at(-1).summary, /취소/);
+        else assert.match(task.error, prior === "fault-compare-codex" ? /GPT.*승인 범위 변경/ : /Claude.*승인 범위 변경/);
+        assert.equal(task.calls, 2);
+        assert.deepEqual(task.attempts, work.attempts);
+        assert.deepEqual(task.turns, work.turns);
+        assert.equal(state.reapproval, undefined);
+        assert.throws(() => room.resume({ ...ref(task), reapproval: randomUUID() }));
+        assert.throws(() => room.retry(ref(task)));
+        await quiet();
+        assert.deepEqual(room.snapshot(), state);
+        const sibling = room.selectProject("project-b").current;
+        assert.equal(sibling.taskId, other);
+        assert.equal(sibling.stopIntent, undefined);
+        assert.equal(sibling.calls, 0);
+        assert.equal(room.selectProject("project-a").current.status, "cancelled");
+        room.dispose();
+      }
+    } else {
+      // 손상된 표·실행 근거를 재발행하거나 새 증거로 보충하지 않는다.
+      for (let pass = 0; pass < 2; pass++) {
+        assert.throws(() => new SqliteStore(db), prior === "fault-compare-origin" ? /작업 기록/ : /실행/);
+        assert.deepEqual(JSON.parse(snapshot()), work);
+        assert.deepEqual(proof(db), ids);
+        assert.equal(db.prepare("SELECT count(*) n FROM attempts").get().n, work.calls);
+      }
+      db.close();
+    }
+    await quiet();
+    measure();
+  }
+  if (!phase.startsWith("fault-compare-")) return;
+  const db = new DatabaseSync(file(phase));
+  const count = phase.includes("-reviewed-") ? 4 : 2;
+  let work, other;
+  const room = new Session(({ current }) => { work = current; }, 100, new SqliteStore(db));
+  if (stopping(phase)) {
+    room.selectProject("project-b");
+    other = room.create(sample("project-b", "approval")).current.taskId;
+    room.selectProject("project-a");
+  }
+  room.create({ ...sample(), writer: "claude", subject: "comparison", request: "합성 두 판본 비교",
+    document: comparisonSource("comparison").binding, maxRounds: 1, sharing: defaultSharing("comparison") });
+  // 응답을 알리는 콜백 안에서는 아직 실행기 정리 중이다. 다음 예약 전 대기 구간을 사용한다.
+  for (let i = 0; i < 500 && work.turns.length < count; i++) await delay(5);
+  assert.equal(work.status, "running");
+  assert.equal(work.calls, count);
+  assert.equal(work.turns.length, count);
+  assert.ok(work.attempts.every(a => a.status === "succeeded"));
+  assert.deepEqual(proof(db), work.attempts.map(a => a.attemptId).sort());
+  if (stopping(phase)) {
+    const paused = room.pause(ref(work)).current;
+    assert.equal(paused.status, "paused");
+    const lock = new DatabaseSync(file(phase));
+    const exclusive = phase === "fault-compare-claude";
+    lock.exec(exclusive ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE");
+    if (exclusive) assert.throws(() => db.prepare("SELECT * FROM tasks").get(), /locked/);
+    else assert.throws(() => db.exec("BEGIN IMMEDIATE"), /locked/);
+    assert.throws(() => phase === "fault-compare-cancel" ? room.cancel(ref(paused)) :
+      room.reportRisk(phase === "fault-compare-codex" ? "codex" : "claude", "approval", ref(paused)), /저장/);
+    assert.ok(room.snapshot().storageError && lock.isTransaction);
+    // 잠금이 풀리거나 종료 정리 코드가 동작하기 전에 강제 종료한다.
+    interrupt({ work: paused, ids: proof(lock), other });
+  }
+  if (phase === "fault-compare-origin") {
+    const turn = work.turns.find(t => t.role === "reviewer" && t.phase === "initial");
+    const event = work.events.find(e => e.source === turn.provider && e.attemptId === turn.attemptId && e.kind === turn.kind);
+    assert.equal(event.summary, turn.summary);
+    assert.equal(turn.answer.rows.pop().clause, "제5항");
+    turn.summary = "독립 검토 · " + describeComparison(turn.answer);
+    event.summary = turn.summary;
+    assert.equal(db.prepare("UPDATE tasks SET snapshot=? WHERE task_id=?").run(JSON.stringify(work), work.taskId).changes, 1);
+  } else {
+    const all = phase.endsWith("-all");
+    const removed = all ? db.prepare("DELETE FROM execution_proof").run() :
+      db.prepare("DELETE FROM execution_proof WHERE attempt_id=?").run(work.turns.at(-1).attemptId);
+    assert.equal(removed.changes, all ? count : 1);
+  }
+  interrupt({ work, ids: proof(db) });
 }
 
 async function startTask(win, scenario) {
@@ -897,6 +1134,8 @@ async function verifyRetry() {
 
 async function check() {
   await app.whenReady();
+  await comparisonRecovery();
+  await comparisonFaultRecovery();
   await boundaryRecovery();
   await guardRecovery();
   await executionRecovery();

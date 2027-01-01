@@ -44,7 +44,7 @@ async function open(phase, prior) {
 }
 
 try {
-  const points = [
+  const existing = [
     "hold-locked", "recover-hold", "idle-marks", "expired-wait", "cancel-exception", "batch-cost",
     "torn-run", "torn-slot", "abort-null", "locked-copy",
     "response-write", "lost-cleanup", "recover-run", "window-close", "clock-answer", "bad-answer",
@@ -52,10 +52,21 @@ try {
     "multi", "late", "clock", "ignore", "review", "fence-cancel", "fence-risk", "cancel", "risk",
     "copy", "reserved", "manual", "running", "approval",
   ];
-  assert.equal(points.length, 36);
+  const comparison = [
+    "compare-reserved", "compare-first", "compare-revised", "compare-reviewed",
+    "compare-complete", "compare-swapped", "compare-expired", "compare-revoked",
+  ];
+  const faults = [
+    "fault-compare-codex", "fault-compare-claude", "fault-compare-cancel", "fault-compare-origin",
+    "fault-compare-first-one", "fault-compare-first-all", "fault-compare-reviewed-one", "fault-compare-reviewed-all",
+  ];
+  assert.equal(existing.length, 36);
+  assert.equal(comparison.length, 8);
+  assert.equal(faults.length, 8);
+  const points = [...comparison, ...faults, ...existing];
   assert.equal(new Set(points).size, points.length);
   for (const [i, phase] of [...points, "verify"].entries()) await open(phase, points[i - 1]);
-  console.log("08-1 강제 종료 기존 30곳 + 추가 6곳 PASS · 36곳 복구 중 대역 요청·실행기 진입 각 0건");
+  console.log(`08-1 강제 종료 기존 ${existing.length}곳 + 문서 비교 ${comparison.length}곳 + 복합 장애 ${faults.length}곳 PASS · ${points.length}곳 복구 중 대역 요청·실행기 진입 각 0건`);
 } finally {
   const target = realpathSync(dir);
   assert.equal(target, dir);

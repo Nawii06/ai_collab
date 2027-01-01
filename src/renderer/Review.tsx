@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { hasBothProposals } from "../core/collaboration.ts";
+import { isComparison } from "../core/comparison.ts";
 import type { Choice, Format, RoomTask, Snapshot } from "../core/room.ts";
 import { names, samples } from "./presentation.ts";
 
@@ -13,6 +14,7 @@ export function PendingReview({ work, disabled, dispatch, blocked }: ReviewProps
   const { pending, question, taskId, attemptId, task } = work;
   if (!["waiting_decision", "waiting_approval"].includes(work.status) || !pending) return null;
   const ref = { taskId, attemptId };
+  const unresolved = pending === "decision" && isComparison(work.subject);
   const authority = JSON.stringify([taskId, work.revision, attemptId]);
   const decide = (choice: Choice, label: string) => (
     <button className={choice === "cancel" ? "" : "primary"} data-testid={"decision-" + choice}
@@ -22,7 +24,9 @@ export function PendingReview({ work, disabled, dispatch, blocked }: ReviewProps
     </button>
   );
   return <section className="approval" id="approval" tabIndex={-1} aria-live="polite">
-    <b>{pending === "share" ? "공동조율 표시 승인" : pending === "role" ? "역할 변경 확인" : "검토 결과 선택"}</b>
+    <b>{unresolved ? (work.subject === "ambiguous" ? "근거 부족 · 기준일 미결"
+        : work.subject === "semantic" ? "근거 부족 · 의미 해석 미결" : "검증 실패 · 확정 보류")
+      : pending === "share" ? "공동조율 표시 승인" : pending === "role" ? "역할 변경 확인" : "검토 결과 선택"}</b>
     <p>{question}</p>
     {pending === "share" ? <>
       <p>이번 모의 작업에만 적용합니다. 거절하면 작업을 취소합니다.</p>
@@ -36,11 +40,12 @@ export function PendingReview({ work, disabled, dispatch, blocked }: ReviewProps
     </> : <>
       {pending === "role" && work.grant?.directions &&
         <p>역할을 변경하면 아래 두 방향의 전달 범위를 새 요청 버전에 다시 승인합니다. 최초 만료 시각은 유지합니다.</p>}
-      <p className="hint">선택은 이 작업에만 적용됩니다. 파일 변경이나 발송을 승인하지 않습니다.</p>
+      <p className="hint">{unresolved ? "이 작업은 취소할 수 있습니다. 판본과 조항을 대조한 뒤 새 작업으로 요청하세요."
+        : "선택은 이 작업에만 적용됩니다. 파일 변경이나 발송을 승인하지 않습니다."}</p>
       <div className="decision-buttons">
         {pending === "role"
           ? decide("reassign", names[task.reviewer] + " 작성으로 변경")
-          : !hasBothProposals(work) ? null
+          : unresolved || !hasBothProposals(work) ? null
           : work.subject === "uncertain" ? <>
             {decide("original", "3월 12일 적용")}
             {decide("extension", "3월 19일 적용")}

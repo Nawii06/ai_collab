@@ -192,6 +192,32 @@ main > .warning, .duplicate { margin-bottom: 10px; }
 .coord-plan b { color: var(--accent); }
 .assignment-note { margin-bottom: 14px; color: var(--accent); font-size: 13px; }
 .agreement small { flex-basis: 100%; color: inherit; }
+.comparison-source {
+  padding: 10px 12px;
+  background: #f1f6fd;
+  color: #34547c;
+  border-left: 3px solid #8baad1;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.comparison-source p + p { margin-top: 3px; font-size: 12px; }
+.comparison-result { width: 100%; }
+.comparison-table {
+  table-layout: fixed;
+  width: 100%;
+  margin: 6px 0;
+  border-collapse: collapse;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.comparison-table th, .comparison-table td { padding: 5px 3px; vertical-align: top; }
+.comparison-table th:first-child { width: 4em; }
+.comparison-table tbody tr { border-top: 1px solid #b5d4cf; }
+.comparison-table td:last-child { font-weight: 600; color: #075f53; }
+.comparison-table small { display: block; color: #455e65; }
+.agent-content .exchange { overflow-wrap: anywhere; }
 .scope, .excerpt, .guide { padding: 11px 13px; border-radius: 9px; background: var(--soft); font-size: 13px; }
 .scope p, .guide p { color: var(--muted); margin-top: 4px; }
 .direction { border-top: 1px solid var(--line); margin: 8px 0; padding-top: 8px; overflow-wrap: anywhere; }

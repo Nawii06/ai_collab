@@ -1,5 +1,9 @@
 import { isSampleA, readBudget, sampleA, verifyBudget, won, type BudgetInput, type BudgetResult } from "./budget.ts";
 import type { Provider, Workflow } from "./contracts.ts";
+import {
+  comparisonExcerpt, comparisonFields, comparisonSource, describeComparison, isComparison, sameComparison,
+  verifyComparison, type ComparisonAnswer, type ComparisonSource,
+} from "./comparison.ts";
 import type { CreateInput, RoomTask, RunAttempt, Sharing, Subject } from "./room.ts";
 
 // 이전 SQLite 기록의 형식 검사용 절대 상한. 실제 예약은 해당 작업의 설정으로 제한한다.
@@ -62,10 +66,10 @@ export type NoticeEvidence = {
 };
 export type Evidence =
   | ({ type: "budget" } & BudgetInput)
-  | NoticeEvidence;
+  | NoticeEvidence | ComparisonSource;
 type Figures = { type: "budget"; eligible: number; amount: number };
-export type Answer = Figures | ({ type: "notice" } & Notice);
-export type Excerpt = Figures | { type: "notice"; priority: Priority; deadline: string };
+export type Answer = Figures | ({ type: "notice" } & Notice) | ComparisonAnswer;
+export type Excerpt = Figures | { type: "notice"; priority: Priority; deadline: string } | ComparisonAnswer;
 
 type Binding = { projectId: string; taskId: string; revision: number; stepId: string; attemptId: string; replyTo?: string };
 export type Exchange = {
@@ -85,6 +89,7 @@ export type Turn = Partial<Binding> & {
 };
 
 export type Job = Partial<Binding> & {
+  document?: string;
   automatic?: boolean;
   ordinal?: number;
   provider: Provider;
@@ -99,7 +104,7 @@ export type Job = Partial<Binding> & {
   shared: string;
 };
 
-export type Outcome = { result?: BudgetResult; notice?: Notice; verification: string };
+export type Outcome = { result?: BudgetResult; notice?: Notice; comparison?: ComparisonAnswer; verification: string };
 export type Plan =
   | { kind: "send"; jobs: Job[] }
   | { kind: "decide"; reason: string }
@@ -112,7 +117,7 @@ export function assign(input: CreateInput, proposal?: Provider): { writer: Provi
   const manual = input.assignment === "manual";
   const budget = input.subject === undefined || input.subject === "budget" || input.subject === "budgetB";
   const preferred = manual ? input.writer : budget ? "codex" : "claude";
-  const tool = budget ? "예산 산출" : "안내문 작성";
+  const tool = budget ? "예산 산출" : isComparison(input.subject) ? "판본 비교" : "안내문 작성";
   const allowed = (p: Provider) => input.scenario !== "permission" || p !== preferred;
   if (!allowed(preferred)) {
     const writer: Provider = preferred === "codex" ? "claude" : "codex";
@@ -129,6 +134,7 @@ export function assign(input: CreateInput, proposal?: Provider): { writer: Provi
 }
 
 export function evidenceFor(subject: Subject): Evidence {
+  if (isComparison(subject)) return comparisonSource(subject);
   if (subject === "budget" || subject === "budgetB") return { type: "budget", ...(subject === "budget" ? sample : sampleB) };
   return {
     type: "notice", original: "3월 12일", extension: "3월 19일", approved: subject === "notice",
@@ -173,6 +179,7 @@ export function makeNotice(source: NoticeEvidence, priority: Priority): Notice {
 
 // 임의 문자열이나 원문은 전달하지 않는다. 합성 근거에서 재구성 가능한 값만 허용한다.
 export function excerpt(source: Evidence, value: unknown): Excerpt | null {
+  if (source.type === "comparison") return comparisonExcerpt(source, value);
   if (!value || typeof value !== "object") return null;
   const answer = value as Partial<Answer>;
   if (source.type === "budget" && answer.type === "budget") {
@@ -194,12 +201,14 @@ export function excerpt(source: Evidence, value: unknown): Excerpt | null {
 }
 
 export function describe(value: Excerpt): string {
+  if (value.type === "comparison") return describeComparison(value);
   return value.type === "budget"
     ? `${value.eligible}명 · ${won(value.amount)}`
     : `${value.priority === "original" ? "모집안" : "변경 공지"} · 회신 기한 ${value.deadline}`;
 }
 
 export function same(a: Excerpt, b: Excerpt): boolean {
+  if (a.type === "comparison" && b.type === "comparison") return sameComparison(a, b);
   return a.type === "budget" && b.type === "budget"
     ? a.eligible === b.eligible && a.amount === b.amount
     : a.type === "notice" && b.type === "notice" && a.priority === b.priority && a.deadline === b.deadline;
@@ -207,6 +216,9 @@ export function same(a: Excerpt, b: Excerpt): boolean {
 
 // 허용된 원자료와 직전 공개 결과만으로 전달 근거를 재구성한다. 원문과 파일 경로는 쓰지 않는다.
 export function reviewBasis(evidence: Evidence, peer: Excerpt): string {
+  if (evidence.type === "comparison" && peer.type === "comparison" && comparisonExcerpt(evidence, peer)) {
+    return `${evidence.beforeId} → ${evidence.afterId} · ${evidence.baseDate} · ${describeComparison(peer)}`;
+  }
   if (peer.type === "budget" && evidence.type === "budget") {
     const checked = excerpt(evidence, peer);
     if (checked) return peer.eligible === evidence.applicants - evidence.cancelled
@@ -220,6 +232,7 @@ export function reviewBasis(evidence: Evidence, peer: Excerpt): string {
 }
 
 export function exchangeFields(type: Evidence["type"]): string[] {
+  if (type === "comparison") return comparisonFields();
   return type === "budget" ? ["인원", "금액", "취소 근거"] : ["적용 문서", "기한", "변경 근거"];
 }
 
@@ -236,7 +249,7 @@ function dataKeys(value: unknown, keys: string[]): value is Record<string, unkno
     });
 }
 
-// 현행 합성 계약은 세 항목 모두가 있어야 반영 근거와 검산을 확인할 수 있다.
+// 업무별로 정해진 항목이 모두 있어야 반영 근거와 검산을 확인할 수 있다.
 export function validSharing(value: unknown, subject: Subject): value is Sharing {
   if (!dataKeys(value, ["codex", "claude"])) return false;
   const required = exchangeFields(evidenceFor(subject).type);
@@ -258,9 +271,11 @@ export function hasRecordedScope(work: RoomTask): boolean {
   const { grant, task } = work;
   return !!work.automation && !work.legacy && !!grant && task.mode === "mock" &&
     dataKeys(grant, ["taskId", "projectId", "revision", "writer", "reviewer", "workflow", "assignment",
+      ...(isComparison(work.subject) ? ["document"] : []),
       "subject", "maxAttempts", "issued", ...(Object.hasOwn(grant, "issuedTick") ? ["issuedTick"] : []),
       ...(Object.hasOwn(grant, "clockVersion") ? ["clockVersion"] : []),
       ...(task.workflow === "parallel" ? [] : ["directions"])]) &&
+    (!isComparison(work.subject) || grant.clockVersion === 2 && grant.document === comparisonSource(work.subject).binding) &&
     // 과거 기록만 최초 단조 표본을 생략할 수 있다. 현행 버전에서 지문 재계산으로 대체하지 않는다.
     (!Object.hasOwn(grant, "clockVersion") || grant.clockVersion === 2 && Object.hasOwn(grant, "issuedTick")) &&
     (!Object.hasOwn(grant, "issuedTick") || (typeof grant.issuedTick === "number" &&
@@ -307,6 +322,9 @@ export function publicTurn(job: Job, answer: unknown): Turn {
   } else if (value.type === "notice" && evidence.type === "notice") {
     safe = { type: "notice", ...makeNotice(evidence, value.priority) };
     detail = safe.basis;
+  } else if (value.type === "comparison" && evidence.type === "comparison") {
+    safe = value;
+    detail = describeComparison(value);
   } else throw new Error("모의 응답의 업무 유형을 확인하세요.");
   const turn: Turn = {
     provider, role: job.role, phase, round, kind: "proposal", summary: "", answer: safe,
@@ -314,14 +332,14 @@ export function publicTurn(job: Job, answer: unknown): Turn {
     ...(job.replyTo && { replyTo: job.replyTo }),
   };
   if (job.automatic && peer) turn.exchange = exchangeFor(evidence, peer, phase, !!agrees);
+  const basis = evidence.type === "budget" ? `취소 ${evidence.cancelled}명 제외` :
+    evidence.type === "comparison" ? "조항별 전후 값·위치 대조" : "승인된 변경 공지 우선";
   if (phase === "recheck" && peer) {
-    const basis = evidence.type === "budget" ? `취소 ${evidence.cancelled}명 제외` : "승인된 변경 공지 우선";
     turn.kind = agrees ? "evidence" : "objection";
     turn.summary = agrees ? `재검토 일치 · ${basis} · ${detail}` :
       `재검토 이견 · ${basis} 기준을 적용해 주세요. ${describe(peer)} → ${detail}`;
   } else if (phase === "revision") {
     turn.kind = agrees ? "proposal" : "objection";
-    const basis = evidence.type === "budget" ? `취소 ${evidence.cancelled}명 제외` : "승인된 변경 공지 우선";
     turn.summary = `${agrees ? "검토 반영 · " + basis : "검토 의견과 달리 기존 기준 유지"} · ${detail}`;
   } else {
     if (job.role === "reviewer" && job.workflow !== "consensus") turn.kind = "evidence";
@@ -332,6 +350,10 @@ export function publicTurn(job: Job, answer: unknown): Turn {
 }
 
 function checked(source: Evidence, priority?: Priority): Outcome {
+  if (source.type === "comparison") {
+    const comparison = verifyComparison(source);
+    return { comparison, verification: `${source.baseDate} 기준 · 승인 ${source.approved.length}개 조항 원자료 대조 · 변경 ${comparison.rows.length}건 · 사본 저장·발송 0건` };
+  }
   if (source.type === "budget") {
     const result = verifyBudget(source);
     return {
@@ -352,7 +374,8 @@ function checked(source: Evidence, priority?: Priority): Outcome {
 function verified(source: Evidence, a: Excerpt, b: Excerpt): Outcome | null {
   if (!same(a, b)) return null;
   const outcome = checked(source);
-  if (a.type === "budget"
+  if (a.type === "comparison" ? !outcome.comparison || !sameComparison(a, outcome.comparison)
+    : a.type === "budget"
     ? a.eligible !== outcome.result?.eligible || a.amount !== outcome.result.amount
     : a.priority !== "extension") return null;
   return { ...outcome, verification: "양쪽 합의 · 두 제안 일치 · 원자료 확인 · " + outcome.verification };
@@ -382,6 +405,7 @@ export function plan(work: RoomTask): Plan {
     throw new Error("이전 기록이나 결과 미확정 시도는 자동 재개할 수 없습니다.");
   }
   const source = evidenceFor(work.subject);
+  if (source.type === "comparison" && !hasScope(work)) throw new Error("문서 비교의 판본과 공유 승인을 확인하세요.");
   const limit = work.maxAttempts;
   const find = (provider: Provider, phase: Phase, round: number) =>
     work.turns.find(t => t.provider === provider && t.phase === phase && t.round === round);
@@ -395,13 +419,15 @@ export function plan(work: RoomTask): Plan {
     const replyTo = replyTarget(work, phase, round)?.attemptId;
     const shared = peer ? `상대 요약 · ${describe(peer)}` : source.type === "budget"
       ? `신청 ${source.applicants}명 · 취소 ${source.cancelled}명 · 단가 ${won(source.unitPrice)}`
+      : source.type === "comparison" ? `${source.beforeId} → ${source.afterId} · ${source.baseDate} · ${source.approved.join("·")}`
       : `${makeNotice(source, "original").basis} · ${makeNotice(source, "extension").basis}`;
     return {
       kind: "send",
       jobs: targets.map(provider => ({
         ...(work.automation && { automatic: true }),
+        ...(source.type === "comparison" && { document: source.binding }),
         provider, role: provider === writer ? "writer" : "reviewer", phase, round, workflow,
-        evidence: { ...source }, conflict: work.scenario === "conflict", wrong: work.scenario === "wrong", shared,
+        evidence: structuredClone(source), conflict: work.scenario === "conflict", wrong: work.scenario === "wrong", shared,
         ...(peer && { peer }), ...(replyTo && { replyTo }),
       })),
     };
@@ -423,15 +449,25 @@ export function plan(work: RoomTask): Plan {
   }
   const unresolved = source.type === "notice" && noticeDecision(source);
   if (unresolved) return unresolved;
-  const invalid = "근거와 대조할 수 없는 답변은 공유하지 않았습니다. 검증 기준을 선택하세요.";
+  if (source.type === "comparison" && source.after.find(r => r.clause === "제3항")?.value !== source.baseDate) {
+    return question("기준일이 제3항의 적용일과 충돌합니다. 효력 판단은 미결이며 상대에게 전달하지 않았습니다.");
+  }
+  if (source.type === "comparison" && source.after.some(r =>
+    r.clause === "제5항" && r.value !== "온라인 접수" && r.value !== "방문 접수")) {
+    return question("제5항만으로는 접수 방법을 확정할 수 없습니다. 의미 해석은 미결이며 상대에게 전달하지 않았습니다.");
+  }
+  const invalid = source.type === "comparison" ? "판본과 일치하지 않는 비교 결과는 공유하지 않았습니다."
+    : "근거와 대조할 수 없는 답변은 공유하지 않았습니다. 검증 기준을 선택하세요.";
   const proposed = excerpt(source, draft.answer);
   let feedback = excerpt(source, independent.answer);
   if (!proposed || !feedback) return question(invalid);
   const initial = verified(source, proposed, feedback);
   if (!initial && same(proposed, feedback)) {
+    if (source.type === "comparison") return question("양쪽이 같은 변경을 누락했습니다. 원자료 대조 실패로 확정을 보류합니다.");
     return question("두 독립 결과가 같지만 원자료 검증에 실패했습니다. 적용할 기준을 선택하세요.");
   }
   if (workflow === "parallel") {
+    if (!initial && source.type === "comparison") return question("두 판본의 변경 목록에 이견이 있습니다.");
     return initial ? { kind: "finish", outcome: initial } : question("두 독립 결과가 다릅니다. 적용할 기준을 선택하세요.");
   }
   for (let round = 1; round <= maxRounds; round++) {
@@ -458,6 +494,7 @@ export function plan(work: RoomTask): Plan {
     }
     if (same(revised, feedback)) return question("수정과 재검토가 일치하지만 원자료 검증에 실패했습니다.");
   }
+  if (source.type === "comparison") return question(`수정 ${maxRounds}회 후에도 변경 목록에 이견이 있습니다.`);
   return question(`수정 ${maxRounds}회 후에도 이견이 남았습니다. 검증한 근거를 적용할지 결정하세요.`);
 }
 
@@ -467,6 +504,7 @@ export function hasBothProposals(work: RoomTask) {
 }
 
 export function decide(work: RoomTask, choice: "verified" | Priority): Outcome {
+  if (isComparison(work.subject)) throw new Error("미결 비교는 확정할 수 없습니다. 판본과 근거를 확인해 새로 요청하세요.");
   if (plan(work).kind !== "decide" || !hasBothProposals(work)) {
     throw new Error("판단에 필요한 양쪽 응답이 없습니다.");
   }
@@ -542,7 +580,13 @@ export function parallelMs(work: RoomTask): number | undefined {
 }
 
 // 사건을 만들 때와 SQLite에서 선행 확정분으로 다시 계산할 때 같은 표시 계약을 쓴다.
-export const sources = Object.freeze({ budget: "합성 예산 A", budgetB: "합성 예산 B", notice: "합성 공지 A", uncertain: "합성 공지 B" });
+export const sources = Object.freeze({
+  budget: "합성 예산 A", budgetB: "합성 예산 B", notice: "합성 공지 A", uncertain: "합성 공지 B",
+  comparison: "합성 문서 비교 A", comparisonB: "합성 문서 비교 B", identical: "합성 문서 비교 · 동일",
+  deadlineOnly: "합성 문서 비교 · 기한만 변경",
+  ambiguous: "합성 문서 비교 · 기준일 충돌",
+  semantic: "합성 문서 비교 · 의미 해석 필요",
+});
 
 export function reservationStage(job: Pick<Job, "phase" | "role">) {
   return job.phase === "initial" ? (job.role === "writer" ? "초안 작성 중" : "독립 검증 중")
@@ -566,6 +610,7 @@ export function formatSummary(format: "summary" | "detail") {
 }
 
 export function decisionQuestion(work: RoomTask, reason: string) {
+  if (isComparison(work.subject)) return reason + " 비교 미결 · 취소 후 자료를 확인해 다시 요청하세요.";
   if (work.subject === "uncertain") return reason;
   const { result, notice } = decide(work, "verified");
   const preview = result ? result.eligible + "명 · " + won(result.amount) : notice!.basis;

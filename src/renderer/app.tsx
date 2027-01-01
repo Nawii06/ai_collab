@@ -3,6 +3,7 @@ import { toolRef, type ToolView } from "../core/tools.ts";
 import { createRoot } from "react-dom/client";
 import type { Provider, Workflow } from "../core/contracts.ts";
 import { canStartNewTask } from "../core/room.ts";
+import { comparisonSource, isComparison } from "../core/comparison.ts";
 import { assign, attemptLimit, completedRounds, canRetryReview, defaultSharing, hasScope } from "../core/collaboration.ts";
 import type { ManualAliases } from "../core/manual.ts";
 import { ManualDecision, ManualFeed, ManualPanel, handoffStates, scopeSummary, targets } from "./ManualPanels.tsx";
@@ -10,9 +11,9 @@ import { Settings, RolePicker, type Assignment, type SettingsPage } from "./Sett
 import type { CreateInput, Project, RoomBridge, RoomTask, Scenario, Sharing, Snapshot, Subject } from "../core/room.ts";
 import { Workspace } from "./Workspace.tsx";
 import { Icon } from "./Icons.tsx";
-import { AutoScope, Coordination, Mock, Outcome, Panel, ProviderPanel, sharingProblems, StatusLabel } from "./Panels.tsx";
+import { AutoScope, ComparisonPreview, Coordination, Mock, Outcome, Panel, ProviderPanel, sharingProblems, StatusLabel } from "./Panels.tsx";
 import { FormatChange, PendingReview, Recovery } from "./Review.tsx";
-import { attemptSummary, example, enterSubmits, isBusy, names, other, projects, samples, scenarios, states, workflows } from "./presentation.ts";
+import { attemptSummary, example, enterSubmits, isBusy, names, other, permitsDifference, projects, samples, scenarioName, scenarios, states, workflows } from "./presentation.ts";
 
 declare global {
   interface Window { room: RoomBridge }
@@ -132,7 +133,8 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
   const work = current?.taskId === previousId ? null : current;
   const manual = handoff?.taskId === previousId ? undefined : handoff;
   const completed = manual ?? work;
-  const scope = useMemo(() => !executionBlocked && completed?.status === "completed" && !("legacy" in completed && completed.legacy)
+  const scope = useMemo(() => !executionBlocked && completed?.status === "completed" &&
+    !isComparison(completed.subject) && !("legacy" in completed && completed.legacy)
     ? toolRef(completed) : undefined, [completed, executionBlocked]);
   const [files, setFiles] = useState<{ taskId: string; saved: number; pending: boolean }>();
   const reportFiles = (view: ToolView) => {
@@ -159,6 +161,7 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
   }, [inHandoff]);
   const draft: CreateInput = {
     projectId, subject, request: request.trim(), requestId, workflow,
+    ...(isComparison(subject) && { document: comparisonSource(subject).binding }),
     ...(shares ? { sharing } : {}),
     scenario: inHandoff && scenario !== "permission" ? "normal" : scenario, maxRounds,
     writer: assignment === "auto" ? ((subject === "budget" || subject === "budgetB") ? "codex" : "claude") : assignment,
@@ -168,9 +171,11 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
   // 최초 지시 한 번으로 아래 역할과 양방향 허용 범위만 승인한다. 요청문은 담지 않는다.
   const runScope = JSON.stringify([inHandoff ? "handoff" : "mock", projectId, subject, draft.assignment,
     draft.writer, workflow, maxRounds, draft.scenario, ...(inHandoff ? [aliases.codex, aliases.claude] :
-      shares ? [sharing.codex, sharing.claude].map(rule => [rule.approved, rule.fields, rule.minutes]) : []), requestId]);
+      shares ? [sharing.codex, sharing.claude].map(rule => [rule.approved, rule.fields, rule.minutes]) : []),
+    ...(!inHandoff && draft.document ? [draft.document] : []), requestId]);
   const selected = manual?.subject ?? work?.subject ?? subject;
   const sample = samples[selected];
+  const comparison = isComparison(selected) ? comparisonSource(selected) : undefined;
   const writer = manual?.writer ?? work?.task.writer ?? plan.writer;
   const limit = manual?.maxAttempts ?? attemptLimit(work?.task.workflow ?? draft.workflow, work?.task.maxRounds ?? maxRounds);
   const reason = work?.reason ?? (inHandoff
@@ -194,7 +199,8 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
     if (requestBody.current) requestBody.current.scrollTop = 0;
   }, [work?.taskId, status, manual?.taskId, manual?.status]);
   const oversize = inHandoff && new TextEncoder().encode(draft.request).byteLength > 4096;
-  const canStart = ready && !executionBlocked && !pending && editing && !!request.trim() && !oversize && !problems.length;
+  const canStart = ready && !executionBlocked && !pending && editing && !!request.trim() && !oversize && !problems.length &&
+    !(inHandoff && comparison);
   const canRetry = ready && !executionBlocked && !!work && hasScope(work) && canRetryReview(work);
   const ref = work && { taskId: work.taskId, attemptId: work.attemptId };
   const continueScope = manual ? JSON.stringify([manual.taskId, manual.revision, "manual-resume"]) :
@@ -217,8 +223,9 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
     void dispatch(() => window.room.selectProject(otherProject), "프로젝트 전환 중");
   }
   function selectSubject(next: Subject) {
+    if (inHandoff && isComparison(next)) return;
     if (request === samples[subject].request || !request.trim()) setRequest(samples[next].request);
-    if (next !== "budget" && (scenario === "wrong" || scenario === "conflict")) setScenario("normal");
+    if (!permitsDifference(next) && (scenario === "wrong" || scenario === "conflict")) setScenario("normal");
     setSubject(next);
   }
   function start() {
@@ -312,7 +319,8 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
           ? <span className="tail">{work ? workflows[work.task.workflow] : workflows[manual!.workflow]}</span>
           : <select className="sample-picker" id="subject" data-testid="subject" aria-label="합성 자료" value={subject}
               onChange={e => selectSubject(e.target.value as Subject)}>
-              {Object.entries(samples).map(([key, item]) => <option key={key} value={key}>{item.label} · {item.title}</option>)}
+              {Object.entries(samples).map(([key, item]) => <option key={key} value={key}
+                disabled={inHandoff && isComparison(key)}>{item.label} · {item.title}</option>)}
             </select>}>
           <div className="scroll request-body" ref={requestBody}>
             {manual ? <>
@@ -346,7 +354,7 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
               {status === "running" && <p className="hint">공동조율에서 전달한 요약과 검토 과정을 확인하세요.</p>}
             </> : <>
               <label className="line" htmlFor="request">요청 내용 <small>{request.length} / 2,000</small></label>
-              <textarea id="request" rows={4} maxLength={2000} value={request} placeholder="검산할 내용을 입력하세요."
+              <textarea id="request" rows={4} maxLength={2000} value={request} placeholder="요청 내용을 입력하세요."
                 data-authority={canStart ? runScope : undefined}
                 onChange={event => setRequest(event.target.value)}
                 onCompositionStart={() => { composing.current = true; }}
@@ -363,6 +371,11 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
             {!inHandoff && <p className="hint" id="local-storage" data-testid="local-storage">
               {projects[projectId]} · 요청 원문과 작업 기록은 이 PC의 SQLite에 저장됩니다. 요청 원문은 상대에게 전달하지 않습니다.
             </p>}
+            {comparison && <div className="comparison-source" data-testid="comparison-source">
+              <b>{comparison.beforeId} → {comparison.afterId}</b>
+              <p>기준일 {comparison.baseDate} · {comparison.approved.join("·")}</p>
+              <p>승인된 조항만 비교합니다. 모의 전용 · 원본 변경 및 사본 저장 없음</p>
+            </div>}
             <button className="file" onClick={() => setPopup("합성 자료")}>
               <Icon name="file" size={20} /><span data-testid="filename">{sample.file}</span>
             </button>
@@ -374,12 +387,12 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
             {!manual && inHandoff && <p className="hint">인계 원문은 저장하지 않습니다. 시도와 검산 상태는 이 PC에 저장합니다.</p>}
             {work ? <div className="details">
               <div className="line">역할 배정 <b>{work.task.assignment === "auto" ? "자동 배정" : "직접 지정"}</b></div>
-              <div className="line">모의 상황 <b>{scenarios[work.scenario]}</b></div>
+              <div className="line">모의 상황 <b>{scenarioName(work.subject, work.scenario)}</b></div>
             </div> : !manual && <div className="details">
               <label className="line">실행 모드
-                <select id="mode" value={draftMode} onChange={e => { setMode(e.target.value === "handoff" ? "handoff" : "mock"); setScenario("normal"); }}>
+                <select id="mode" value={draftMode} onChange={e => { setMode(e.target.value === "handoff" && !comparison ? "handoff" : "mock"); setScenario("normal"); }}>
                   <option value="mock">모의 실행</option>
-                  <option value="handoff">사용자 인계</option>
+                  <option value="handoff" disabled={!!comparison}>사용자 인계{comparison && " · 문서 비교 제외"}</option>
                   <option value="live" disabled>자동 연계 잠김 · 비용 미확인</option>
                 </select>
               </label>
@@ -393,8 +406,9 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
                 onChange={e => setScenario(e.target.checked ? "permission" : "normal")} />작성 권한 부족 모의 시험</label>
               : <label className="line">모의 상황
                 <select id="scenario" value={scenario} onChange={e => setScenario(e.target.value as Scenario)}>
-                  {Object.entries(scenarios).map(([value, text]) => <option key={value} value={value}
-                    disabled={subject !== "budget" && (value === "wrong" || value === "conflict")}>{text}</option>)}
+                  {(Object.keys(scenarios) as Scenario[]).map(value => <option key={value} value={value}
+                    disabled={!permitsDifference(subject) && (value === "wrong" || value === "conflict")}>
+                    {scenarioName(subject, value)}</option>)}
                 </select>
               </label>}
               {inHandoff && <div className="scope"><b>사용할 합성 자료</b><p>{scopeSummary(subject)}</p>
@@ -439,7 +453,7 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
       </>}
       {popup === "합성 자료" && <>
         <p className="muted">{sample.label} · 모의 자료입니다. 실제 파일은 읽지 않습니다.</p>
-        {selected === "budgetB" ?
+        {comparison ? <ComparisonPreview source={comparison} /> : selected === "budgetB" ?
           <dl><dt>신청 인원</dt><dd>7명</dd><dt>취소 인원</dt><dd>2명</dd><dt>1인당 금액</dt><dd>300,000원</dd></dl> : selected === "budget" ?
           <dl><dt>신청 인원</dt><dd>10명</dd><dt>취소 인원</dt><dd>1명</dd><dt>1인당 금액</dt><dd>2,000,000원</dd></dl> :
           <dl><dt>최초 모집안</dt><dd>3월 12일</dd><dt>변경 공지</dt><dd>3월 19일</dd>
@@ -471,7 +485,8 @@ function ProjectDesk({ current, handoff, handoffHistory, projectId, history, con
           setRounds(rounds);
         }} />}
       {popup === "도움말" && <>
-        <p>업무요청 상단에서 예산 검산이나 안내문 작성을 고르세요. 자료, 역할과 진행 방식을 확인한 후 모의 실행을 시작하세요.</p>
+        <p>업무요청 상단에서 예산 검산, 안내문 작성, 문서 비교 중 하나를 고르세요. 자료, 역할과 진행 방식을 확인한 후 모의 실행을 시작하세요.</p>
+        <p>합성 문서 비교는 모의 실행만 지원합니다. 두 판본의 승인 조항과 위치를 확인하세요. 검증에 실패하거나 기준일이 충돌하면 결과를 확정하지 않습니다.</p>
         <p>역할을 직접 지정해도 두 모의 실행기가 합성 자료를 독립 검토합니다. 병렬 작업은 결과만 비교합니다. 교차 검토와 의견 조율에서는 허용한 항목만 자동 전달해 수정하고 재검토합니다.</p>
         <p>최대 2회 조율하며 실패와 재시도를 포함해 6건까지 시도합니다. 한쪽의 자격이 만료되면 양쪽 모두 중단합니다. 앱은 로그인이나 실제 모델 호출을 하지 않습니다.</p>
         <p>입력 중 Enter로 실행하고 Shift+Enter로 줄을 바꿉니다. 좁은 창에서는 탭의 방향키로 이동합니다. 경계를 두 번 클릭하면 기본 크기로 돌아갑니다.</p>

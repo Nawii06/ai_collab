@@ -1,10 +1,11 @@
 import type { BudgetResult } from "./budget.ts";
+import type { ComparisonSubject, ComparisonAnswer } from "./comparison.ts";
 import type { Provider, Status, Task, WorkEvent } from "./contracts.ts";
 import type { Turn } from "./collaboration.ts";
 import type { ManualAction, ManualCopy, ManualStart, ManualView } from "./manual.ts";
 
 export type Scenario = "normal" | "failure" | "auth" | "approval" | "conflict" | "permission" | "wrong" | "expired";
-export type Subject = "budget" | "budgetB" | "notice" | "uncertain";
+export type Subject = "budget" | "budgetB" | "notice" | "uncertain" | ComparisonSubject;
 export type Project = "project-a" | "project-b";
 export type Choice = "verified" | "original" | "extension" | "reassign" | "cancel";
 export type Format = "summary" | "detail";
@@ -12,6 +13,7 @@ export type Format = "summary" | "detail";
 export type Sharing = Record<Provider, { approved: boolean; fields: string[]; minutes: number }>;
 export type Grant = Pick<Task, "taskId" | "projectId" | "writer" | "reviewer" | "workflow" | "assignment"> & {
   subject: Subject; revision: number; maxAttempts: number; issued: number; directions?: Sharing;
+  document?: string;
   /** 기존 승인에는 이 표본이 없다. 신규 승인부터 최초 예약 전 대기도 포함한다. */
   issuedTick?: number;
   /** 2부터 정지와 재승인 때 직전까지의 누적 소비량을 함께 남긴다. */
@@ -22,6 +24,7 @@ export type CreateInput = {
   sharing?: Sharing;
   requestId: string;
   subject?: Subject;
+  document?: string;
   projectId?: Project;
   request: string;
   assignment: "auto" | "manual";
@@ -84,6 +87,7 @@ export type RoomTask = TaskRef & {
   // 자동 대역의 예약·응답 시각이다. 복구 전후 프로세스의 단조 시계 원점은 다르다.
   events: readonly (WorkEvent & { readonly tick?: number; readonly elapsedMs?: number })[];
   result?: BudgetResult;
+  comparison?: ComparisonAnswer;
   error?: string;
 };
 export type Snapshot = {
@@ -125,7 +129,7 @@ export interface RoomStore {
   arm(work: RoomTask): void;
   checkStart(work: RoomTask, attemptId: string, entered?: boolean): void;
   confirmed(history: readonly RoomTask[]): Record<string, string[]>;
-  hold(reason: string): void;
+  hold(reason: string, ref?: TaskRef): void;
   recoverHold(): void;
   stageUncertain(work: RoomTask): void;
   hasUnconfirmed(): boolean;

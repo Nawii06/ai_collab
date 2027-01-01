@@ -11,7 +11,7 @@ const runtime = [
 ];
 const js = (dir, names) => names.split(" ").map(n => "dist/" + dir + "/" + n + ".js");
 const app = [
-  ...js("core", "budget collaboration handoff room room-state tools"),
+  ...js("core", "budget collaboration comparison handoff room room-state tools"),
   ...js("main", "index ipc manual session window tools tool-ipc"),
   ...js("providers", "handoff local-policy room-mock mock-process stream stream-contract failure codex-stderr claude-plugins claude-startup claude-subtype pair-policy mock-policy mock-protocol mock-records"),
   ...js("storage", "copies ledger sqlite"), ...js("tools", "files workspace connectors formats"),

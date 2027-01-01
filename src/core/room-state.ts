@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { won } from "./budget.ts";
+import { comparisonSource, describeComparison, isComparison } from "./comparison.ts";
 import {
   assign, attemptLimit, canRetryReview, decide, evidenceFor, excerpt, hasBothProposals, plan, publicTurn, replyTarget, same, sameExchange,
   decisionQuestion, objectionSummary, reservationStage, reservationSummary, sources,
@@ -40,7 +41,8 @@ export function completedStage(turn: Pick<Turn, "phase" | "role">) {
 
 // 로컬 일관성 검사 전용이다. 이 지문 자체에는 실행 권한이 없다.
 export function grantId(work: RoomTask, grant: Grant) {
-  return createHash("sha256").update(JSON.stringify([work.requestId, work.scenario, work.task.request, grant])).digest("hex");
+  const inputs = isComparison(work.subject) ? [comparisonSource(work.subject)] : [];
+  return createHash("sha256").update(JSON.stringify([work.requestId, work.scenario, work.task.request, grant, ...inputs])).digest("hex");
 }
 
 // 예약과 그에 대응하는 확정·실패는 같은 프로세스에서만 생성된다.
@@ -196,6 +198,8 @@ function clearPending(work: RoomTask) {
 }
 
 export function begin(input: CreateInput, projectId: Project): RoomTask {
+  if (isComparison(input.subject) ? input.document !== comparisonSource(input.subject).binding :
+      Object.hasOwn(input, "document")) throw new Error("승인한 문서 판본과 비교 범위를 확인하세요.");
   const maxRounds = input.maxRounds === undefined ? 2 : input.maxRounds;
   const maxAttempts = attemptLimit(input.workflow, maxRounds);
   const selection = assign(input);
@@ -219,6 +223,7 @@ export function begin(input: CreateInput, projectId: Project): RoomTask {
   work.grant = {
     issued: Date.now(), issuedTick: performance.now(), clockVersion: 2, projectId, taskId, revision: work.revision, subject: work.subject,
     writer, reviewer, workflow: input.workflow, assignment: input.assignment, maxAttempts,
+    ...(input.document && { document: input.document }),
     ...(input.sharing && { directions: structuredClone(input.sharing) }),
   };
   if (selection.blocked) {
@@ -435,7 +440,11 @@ export function approveSharing(work: RoomTask, approved: boolean, clock?: Approv
 }
 
 export function complete(work: RoomTask, outcome: Outcome, clock?: ApprovalClock) {
-  if (!outcome.result && !outcome.notice) throw new Error("검증된 결과가 없습니다.");
+  if (isComparison(work.subject) || outcome.comparison) {
+    const expected = plan(work);
+    if (!isComparison(work.subject) || !hasScope(work) || expected.kind !== "finish" ||
+        !isDeepStrictEqual(outcome, expected.outcome)) throw new Error("비교 증거가 완료 조건과 일치하지 않습니다.");
+  } else if (!outcome.result && !outcome.notice) throw new Error("검증된 결과가 없습니다.");
   clearPending(work);
   Object.assign(work, outcome);
   work.status = "completed";
@@ -444,6 +453,7 @@ export function complete(work: RoomTask, outcome: Outcome, clock?: ApprovalClock
 }
 
 export function resultSummary(outcome: Outcome) {
+  if (outcome.comparison) return "문서 비교 · " + describeComparison(outcome.comparison);
   const result = outcome.result;
   return result
     ? "지급 대상 " + result.eligible + "명, 지급 예정액 " + won(result.amount) + ". 실제 지급은 하지 않았습니다."
@@ -589,6 +599,9 @@ export function accept(work: RoomTask, job: Job, turn: Turn, clock?: ApprovalClo
   // 원문·추가 필드 보관 없이 승인된 합성 근거에서 표시문을 다시 구성한다.
   const peer = confirmedPeer(work, job, clock);
   const canonical = { ...job, automatic: !!work.automation, evidence: evidenceFor(work.subject), ...(peer && { peer }) };
+  if (isComparison(work.subject) && (job.document !== work.grant?.document || !isDeepStrictEqual(job.evidence, canonical.evidence))) {
+    throw new Error("예약한 두 판본과 수신 근거가 다릅니다.");
+  }
   const safe = publicTurn(canonical, turn.answer);
   if (!sameExchange(safe.exchange, turn.exchange)) throw new Error("검증된 전달·반영 근거가 없습니다.");
   if (safe.kind !== turn.kind || safe.summary !== turn.summary) throw new Error("검증되지 않은 응답 요약입니다.");

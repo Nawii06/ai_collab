@@ -2,6 +2,7 @@ import type { ApprovalInput, ContinueInput, CreateInput, DecisionInput, FormatIn
 import type { ManualAction, ManualCopy, ManualStart } from "../core/manual.ts";
 import { isManualAction, isManualCopy, isManualStart } from "./manual.ts";
 import { validSharing } from "../core/collaboration.ts";
+import { comparisonSource, isComparison } from "../core/comparison.ts";
 
 export const commands = [
   "room:createTask", "room:pauseTask", "room:resumeTask", "room:cancelTask",
@@ -61,11 +62,12 @@ export function uuid(value: unknown): value is string {
 export function creation(value: unknown): value is CreateInput {
   const keys = ["requestId", "request", "assignment", "writer", "workflow", "scenario"];
   if (typeof value !== "object" || value === null) return false;
-  for (const key of ["subject", "projectId", "maxRounds", "sharing"]) if (Object.hasOwn(value, key)) keys.push(key);
+  for (const key of ["subject", "projectId", "maxRounds", "sharing", "document"]) if (Object.hasOwn(value, key)) keys.push(key);
   return shape(value, keys) &&
     (!Object.hasOwn(value, "maxRounds") || value.maxRounds === 1 || value.maxRounds === 2) &&
     (!Object.hasOwn(value, "subject") || value.subject === "budget" || value.subject === "budgetB" ||
-     value.subject === "notice" || value.subject === "uncertain") &&
+     value.subject === "notice" || value.subject === "uncertain" || isComparison(value.subject)) &&
+    (isComparison(value.subject) ? value.document === comparisonSource(value.subject).binding : !Object.hasOwn(value, "document")) &&
     (!Object.hasOwn(value, "projectId") || project(value.projectId)) &&
     uuid(value.requestId) && typeof value.request === "string" && value.request.length <= 2000 &&
     value.request.trim() !== "" && !value.request.includes("\0") &&
@@ -74,7 +76,8 @@ export function creation(value: unknown): value is CreateInput {
     (value.workflow === "parallel" || value.workflow === "cross" || value.workflow === "consensus") &&
     (value.workflow === "parallel" ? !Object.hasOwn(value, "sharing") : Object.hasOwn(value, "sharing") &&
       validSharing(value.sharing, (value.subject ?? "budget") as NonNullable<CreateInput["subject"]>)) &&
-    !((value.subject === "budgetB" || value.subject === "notice" || value.subject === "uncertain") &&
+    !((value.subject === "budgetB" || value.subject === "notice" || value.subject === "uncertain" ||
+       value.subject === "identical" || value.subject === "ambiguous" || value.subject === "semantic") &&
       (value.scenario === "wrong" || value.scenario === "conflict")) &&
     (value.scenario === "normal" || value.scenario === "failure" || value.scenario === "expired" ||
      value.scenario === "auth" || value.scenario === "approval" ||

@@ -1,14 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isSampleA, readBudget } from "../core/budget.ts";
+import {
+  comparisonSource, issuedComparison, isComparison, matchesComparisonSource, type ComparisonAnswer,
+} from "../core/comparison.ts";
 import {
   effectiveNotice, excerpt, makeNotice, matchesNoticeDocuments, publicTurn, reviewBasis, same,
   type Answer, type Evidence, type Excerpt, type Job, type Turn,
 } from "../core/collaboration.ts";
 import { CleanupFailure, CliFailure } from "./failure.ts";
 import { MockProcess, type PairHooks } from "./mock-process.ts";
-import { createNoticeProtocol, createProtocol, openMemory, sampleEvents } from "./mock-protocol.ts";
-import { confirmedNoticeAnswer, confirmedPairAnswer, sampleNoticeEvents } from "./pair-policy.ts";
+import {
+  createComparisonProtocol, createNoticeProtocol, createProtocol, openMemory, sampleComparisonEvents, sampleEvents,
+  type ComparisonReceipt,
+} from "./mock-protocol.ts";
+import { confirmedComparisonAnswer, confirmedNoticeAnswer, confirmedPairAnswer, sampleNoticeEvents } from "./pair-policy.ts";
 
 // 화면용 설명, 이전 이벤트, 추가 속성을 제외한 공개 근거와 지시만 표준 입력에 넣는다.
 function message(job: Job) {
@@ -23,8 +29,21 @@ function message(job: Job) {
     throw new Error("모의 전달 대상과 공유 범위를 확인하세요.");
   }
   let source: Evidence;
+  if (!Object.getOwnPropertyDescriptor(evidence, "type")?.value) throw new Error("모의 근거 형식을 확인하세요.");
+  if (evidence.type !== "comparison" && Object.hasOwn(job, "document")) {
+    throw new Error("다른 업무에 문서 비교 승인을 적용할 수 없습니다.");
+  }
   if (evidence.type === "budget") {
     source = { type: "budget", ...readBudget(evidence) };
+  } else if (evidence.type === "comparison") {
+    const subject = Object.getOwnPropertyDescriptor(evidence, "subject")?.value;
+    if (job.automatic !== true || !isComparison(subject) || typeof job.ordinal !== "number" ||
+        !Number.isSafeInteger(job.ordinal) || job.ordinal < 1 || job.ordinal > 6 ||
+        (phase !== "initial" && !job.replyTo)) throw new Error("승인된 문서 비교 시도가 아닙니다.");
+    // 호출자가 넘긴 행을 그대로 직렬화하지 않는다. 판본·기준일·조항을 승인된 대역으로 재구성한다.
+    source = comparisonSource(subject);
+    if (Object.getOwnPropertyDescriptor(job, "document")?.value !== source.binding ||
+        !matchesComparisonSource(evidence, source)) throw new Error("비교 자료가 승인된 판본과 다릅니다.");
   } else {
     const { original, extension, approved, originalId, extensionId, originalScope, extensionScope, replaces } = evidence;
     const date = /^(?:[1-9]|1[0-2])월 (?:[1-9]|[12]\d|3[01])일$/;
@@ -33,8 +52,8 @@ function message(job: Job) {
     source = { type: "notice", original, extension, approved, originalId, extensionId, originalScope, extensionScope, replaces };
   }
   let previous: Excerpt | null = null;
-  if (peer?.type === "budget") previous = excerpt(source, peer);
-  if (peer?.type === "notice" && source.type === "notice" && effectiveNotice(source) &&
+  if (source.type === "comparison" || peer?.type === "budget") previous = excerpt(source, peer);
+  if (source.type === "notice" && peer?.type === "notice" && effectiveNotice(source) &&
       (peer.priority === "original" || peer.priority === "extension") && source[peer.priority] === peer.deadline) {
     previous = { type: "notice", deadline: peer.deadline, priority: peer.priority };
   }
@@ -66,6 +85,8 @@ function respond(job: ReturnType<typeof message>) {
     const eligible = adopt && peer?.type === "budget"
       ? peer.eligible : original && isSampleA(evidence) ? applicants : applicants - cancelled;
     answer = { type: "budget", eligible, amount: eligible * unitPrice };
+  } else if (evidence.type === "comparison") {
+    answer = issuedComparison(evidence, job, peer?.type === "comparison" ? peer : undefined);
   } else {
     const priority = adopt && peer?.type === "notice"
       ? peer.priority : original ? "original" : "extension";
@@ -75,7 +96,8 @@ function respond(job: ReturnType<typeof message>) {
   if (!claim) throw new Error("답변을 합성 근거와 대조하지 못했습니다.");
   const agrees = peer ? same(peer, claim) : false;
   // 숫자가 우연히 같아도 어느 입력을 적용했는지 대조할 수 있게 실제 받은 발췌와 처리를 회신한다.
-  const action = !agrees ? "dispute" : adopt ? "adopt" : "confirm";
+  const revised = adopt || evidence.type === "comparison" && phase === "revision";
+  const action = !agrees ? "dispute" : revised ? "adopt" : "confirm";
   return {
     answer, agrees, marker: job.marker,
     ...(job.marker && peer && { applied: { peer, basis: job.basis, action } }),
@@ -88,20 +110,47 @@ function noticeClaim(evidence: Evidence, answer: Answer) {
   return { priority: claim.priority, deadline: claim.deadline, basis: answer.basis };
 }
 
+// 해당 대역에서 실제 발행한 변경표를 요청별 표식과 결속한다. 비교 행은 사건 원문에 재복제하지 않는다.
+function comparisonReceipt(answer: ComparisonAnswer, marker: string): ComparisonReceipt {
+  const rows = answer.rows.map(row => [row.clause, row.from, row.to, row.before, row.after]);
+  const changes = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+  return { binding: answer.binding, marker, changes };
+}
+
+function checkComparisonRequest(job: Job, request: ReturnType<typeof message>, ordinal: number) {
+  if (request.evidence.type !== "comparison") return;
+  if (job.automatic !== true || job.ordinal !== ordinal || job.phase !== request.phase ||
+      job.role !== request.role || job.workflow !== request.workflow ||
+      Object.getOwnPropertyDescriptor(job, "document")?.value !== request.evidence.binding ||
+      !matchesComparisonSource(job.evidence, request.evidence) || !isDeepStrictEqual(job.peer, request.peer)) {
+    throw new Error("승인한 문서 비교 요청이 바뀌었습니다.");
+  }
+}
+
 // 사용자 요청과 전체 대화는 전달하지 않는다. 실행기는 표준 입력의 발췌값으로만 응답한다.
 export async function mockAnswer(job: Job, fail: boolean, signal: AbortSignal, waitMs = 8,
   hooks?: PairHooks): Promise<Turn> {
   const { provider, ordinal: reserved } = job;
   const request = message(job);
   const ordinal = reserved ?? 1;
-  const memory = openMemory(signal, ({ answer, source }: { answer: Answer; source: Evidence }) =>
-    answer.type === "budget" && source.type === "budget"
+  let issued: ComparisonReceipt | undefined;
+  const memory = openMemory(signal, ({ answer, source }: { answer: Answer; source: Evidence }) => {
+    if (answer.type === "comparison" && source.type === "comparison" && request.marker) {
+      issued = comparisonReceipt(answer, request.marker);
+      return sampleComparisonEvents(provider, ordinal, issued);
+    }
+    return answer.type === "budget" && source.type === "budget"
       ? sampleEvents(provider, ordinal, {
         people: answer.eligible, amount: answer.amount, cancelled: source.cancelled,
-      }) : sampleNoticeEvents(provider, ordinal, noticeClaim(source, answer)));
+      }) : sampleNoticeEvents(provider, ordinal, noticeClaim(source, answer));
+  });
   const driver = new MockProcess(({ input }) => {
     if (fail) return { chunks: [], exitCode: 1, waitMs };
+    checkComparisonRequest(job, request, ordinal);
     const parsed: ReturnType<typeof message> = JSON.parse(input);
+    if (request.evidence.type === "comparison" && input !== JSON.stringify(request)) {
+      throw new Error("문서 비교 입력이 승인 이후 변경됐습니다.");
+    }
     const response = respond(parsed);
     const { answer } = response;
     const events = job.automatic ? memory.send({ answer, source: parsed.evidence }) : undefined;
@@ -121,8 +170,9 @@ export async function mockAnswer(job: Job, fail: boolean, signal: AbortSignal, w
       inspectReply: (raw, inspect) => {
         // 답변 봉투가 깨져도 예약에 속한 제어 사건은 독립적으로 판독한다.
         // 공지는 근거에서 만들 수 있는 두 형태만 후보로 두고 잘못된 선행 사건에서 즉시 멈춘다.
-        const source = job.evidence;
+        const source = request.evidence;
         const protocols = source.type === "budget" ? [createProtocol(provider, ordinal)] :
+          source.type === "comparison" ? [createComparisonProtocol(provider, ordinal, issued)] :
           (["original", "extension"] as const).map(priority => createNoticeProtocol(provider, ordinal,
             { priority, deadline: source[priority], basis: makeNotice(source, priority).basis }));
         if (!Array.isArray(raw.events)) throw new CliFailure("malformed");
@@ -131,7 +181,7 @@ export async function mockAnswer(job: Job, fail: boolean, signal: AbortSignal, w
           for (const protocol of protocols) protocol.push(event);
           if (protocols.every(p => p.snapshot().stop !== null)) throw CliFailure.unexpected("unexpected_control");
         }
-        checkedTurn(job, request, ordinal, raw);
+        checkedTurn(job, request, ordinal, raw, issued);
       },
     },
   } : undefined);
@@ -155,10 +205,12 @@ export async function mockAnswer(job: Job, fail: boolean, signal: AbortSignal, w
   try { raw = JSON.parse(reply); } catch { throw new Error("모의 응답의 형식이 잘못됐습니다."); }
   // 종료·정리 후 반환값도 다시 대조한다. 수신 이후의 치환 및 중복 키를 허용하지 않는다.
   if (job.automatic && JSON.stringify(raw) !== reply) throw new Error("모의 사건의 표현이 일치하지 않습니다.");
-  return checkedTurn(job, request, ordinal, raw);
+  return checkedTurn(job, request, ordinal, raw, issued);
 }
 
-function checkedTurn(job: Job, request: ReturnType<typeof message>, ordinal: number, raw: unknown): Turn {
+function checkedTurn(job: Job, request: ReturnType<typeof message>, ordinal: number, raw: unknown,
+  issued: ComparisonReceipt | undefined): Turn {
+  checkComparisonRequest(job, request, ordinal);
   const { provider, evidence, peer } = job;
   if (!raw || typeof raw !== "object" || !("answer" in raw && "agrees" in raw)) {
     throw new Error("모의 응답 항목이 누락됐습니다.");
@@ -169,6 +221,11 @@ function checkedTurn(job: Job, request: ReturnType<typeof message>, ordinal: num
     throw new Error("허용되지 않은 모의 응답입니다.");
   }
   const turn = publicTurn(job, answer);
+  if (request.evidence.type === "comparison" && (!issued || !request.marker ||
+      value.type !== "comparison" || !isDeepStrictEqual(comparisonReceipt(value, request.marker), issued) ||
+      !confirmedComparisonAnswer(provider, ordinal, issued, (raw as Record<string, unknown>).events))) {
+    throw new Error("공급사 사건과 발행한 문서 비교 결과가 일치하지 않습니다.");
+  }
   if (job.automatic) {
     const output = raw as Record<string, unknown>;
     const expected = new Set(["answer", "agrees", "marker", "events"]);

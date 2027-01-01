@@ -1,13 +1,17 @@
 import type { Provider } from "../core/contracts.ts";
 import type { SyntheticEvidence } from "./local-policy.ts";
 import { assessEvidence, memoryEvidence, mockIdentity } from "./mock-policy.ts";
-import { createNoticeProtocol, createProtocol, type NoticeAnswer } from "./mock-protocol.ts";
+import {
+  comparisonSubject, createComparisonProtocol, createNoticeProtocol, createProtocol,
+  type ComparisonReceipt, type NoticeAnswer,
+} from "./mock-protocol.ts";
 import { matches, record, type Row } from "./mock-records.ts";
 export { sampleNoticeEvents } from "./mock-protocol.ts";
 
 export type PairScope = Readonly<{
   projectId: string; taskId: string; revision: number; subject: string;
   writer: Provider; reviewer: Provider; workflow: string; maxAttempts: number; assignment: string; fields: string;
+  document?: string;
 }>;
 export type PairRisk = "expired" | "quota" | "cost" | "identity" | "isolation" | "approval";
 
@@ -20,11 +24,15 @@ export const durationMs = 5 * 60 * 1000;
 function validScope(scope: PairScope) {
   const budget = scope.subject === "budget" || scope.subject === "budgetB";
   const parallel = scope.workflow === "parallel";
-  return Object.keys(scope).length === 10 && (scope.projectId === "project-a" || scope.projectId === "project-b") &&
+  const document = Object.hasOwn(scope, "document");
+  return Object.keys(scope).length === (document ? 11 : 10) && (scope.projectId === "project-a" || scope.projectId === "project-b") &&
     typeof scope.taskId === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(scope.taskId) &&
     Number.isSafeInteger(scope.revision) && scope.revision > 0 &&
-    (budget || scope.subject === "notice" || scope.subject === "uncertain") &&
-    scope.fields === (budget ? "eligible,amount,basis" : "priority,deadline,basis") &&
+    (document
+      ? typeof scope.subject === "string" && comparisonSubject(scope.document) === scope.subject &&
+        scope.fields === "binding,clause,from,to,before,after,basis"
+      : (budget || scope.subject === "notice" || scope.subject === "uncertain") &&
+        scope.fields === (budget ? "eligible,amount,basis" : "priority,deadline,basis")) &&
     (scope.writer === "codex" && scope.reviewer === "claude" || scope.writer === "claude" && scope.reviewer === "codex") &&
     (scope.assignment === "auto" || scope.assignment === "manual") &&
     (parallel || scope.workflow === "cross" || scope.workflow === "consensus") &&
@@ -79,7 +87,13 @@ export function confirmedNoticeAnswer(provider: Provider, attempt: number, answe
   return !!expected && confirmed(createNoticeProtocol(provider, attempt, answer), expected, events, inspect);
 }
 
-function confirmed(protocol: ReturnType<typeof createProtocol | typeof createNoticeProtocol>, expected: Row,
+export function confirmedComparisonAnswer(provider: Provider, attempt: number, issued: ComparisonReceipt,
+  events: unknown): boolean {
+  const expected = record(issued, 3);
+  return !!expected && confirmed(createComparisonProtocol(provider, attempt, issued), expected, events);
+}
+
+function confirmed(protocol: ReturnType<typeof createProtocol | typeof createNoticeProtocol | typeof createComparisonProtocol>, expected: Row,
   stream: unknown, inspect?: (event: unknown) => void): boolean {
   // 짧게 끊긴 응답도 도착한 신호를 먼저 확인한다. 성공은 말단 사건까지 검증해야 한다.
   if (!Array.isArray(stream) || !stream.length || stream.length > 128 ||

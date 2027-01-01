@@ -49,6 +49,8 @@ export function openMemory<T>(signal: AbortSignal, respond: (input: T) => unknow
 // 07-2·08-1 합성 대역의 정규화된 사건이다. 실제 CLI의 원시 스트림이나 실행 권한을 받지 않는다.
 type Answer = Readonly<{ people: number; amount: number; cancelled: number }>;
 export type NoticeAnswer = Readonly<{ priority: "original" | "extension"; deadline: string; basis: string }>;
+// 문서 본문·변경표는 사건에 넣지 않는다. 08-1에서 해당 요청의 발행 원본과 대조하는 값만 받는다.
+export type ComparisonReceipt = Readonly<{ binding: string; marker: string; changes: string }>;
 type Status = "NOT_RUN" | "PASS" | "FAIL";
 type Stop = "invalid_event" | "wrong_order" | "extra_event" | "invalid_answer" | "invalid_result"
   | "provider_failed" | "cancelled" | "tool" | "credits_required" | "auth_error" | "quota_warning"
@@ -81,6 +83,29 @@ function noticeData(input: unknown): NoticeAnswer | null {
 export function createNoticeProtocol(provider: Provider, attempt: number, answer: NoticeAnswer) {
   const expected = noticeData(answer);
   return protocol<NoticeAnswer>(provider, attempt, ["priority", "deadline", "basis"],
+    (key, value) => expected !== null && expected[key] === value);
+}
+
+// 자료·검증기 형식이 바뀌면 기존 모의 권한도 자동으로 승계하지 않는다.
+export function comparisonSubject(binding: unknown): string | undefined {
+  return typeof binding === "string"
+    ? /^compare\/v1:(comparison|comparisonB|deadlineOnly|identical|ambiguous|semantic):A1:B1:2027-03-01:3,4,5$/.exec(binding)?.[1]
+    : undefined;
+}
+
+function comparisonData(input: unknown): ComparisonReceipt | null {
+  const row = record(input, 3);
+  if (!row) return null;
+  const { binding, marker, changes } = row;
+  if (typeof binding !== "string" || !comparisonSubject(binding) ||
+      typeof marker !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(marker) ||
+      typeof changes !== "string" || !/^[a-f0-9]{64}$/.test(changes)) return null;
+  return { binding, marker, changes };
+}
+
+export function createComparisonProtocol(provider: Provider, attempt: number, issued: ComparisonReceipt | undefined) {
+  const expected = comparisonData(issued);
+  return protocol<ComparisonReceipt>(provider, attempt, ["binding", "marker", "changes"],
     (key, value) => expected !== null && expected[key] === value);
 }
 
@@ -200,7 +225,12 @@ export function sampleNoticeEvents(provider: Provider, attempt: number, answer: 
   return data ? eventSequence(provider, attempt, data) : [];
 }
 
-function eventSequence(provider: Provider, attempt: number, answer: Answer | NoticeAnswer): unknown[] {
+export function sampleComparisonEvents(provider: Provider, attempt: number, issued: ComparisonReceipt): unknown[] {
+  const data = comparisonData(issued);
+  return data ? eventSequence(provider, attempt, data) : [];
+}
+
+function eventSequence(provider: Provider, attempt: number, answer: Answer | NoticeAnswer | ComparisonReceipt): unknown[] {
   const base = { provider, attempt };
   return provider === "codex" ? [
     { ...base, seq: 1, type: "turn.started" },

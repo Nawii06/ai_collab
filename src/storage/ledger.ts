@@ -1,5 +1,6 @@
 import type { SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { isComparison, issuedComparison } from "../core/comparison.ts";
 import {
   assign, attemptLimit, callLimit, completedRounds, decide, decisionQuestion, evidenceFor, excerpt, formatSummary,
   hasBothProposals, hasRecordedScope, objectionSummary, parallelEvidence, plan, publicTurn, reservationStage, reservationSummary, sources,
@@ -87,7 +88,7 @@ function validOutcome(work: RoomTask) {
   if (work.status !== "completed") {
     return !results.length && !selections.length && work.format === undefined &&
       !work.events.some(e => e.summary.startsWith("추가 지시")) &&
-      work.result === undefined && work.notice === undefined && work.verification === undefined;
+      work.result === undefined && work.notice === undefined && work.comparison === undefined && work.verification === undefined;
   }
   const next = plan(work);
   const result = results[0];
@@ -111,13 +112,14 @@ function validOutcome(work: RoomTask) {
     decision.summary === expected.verification && result.summary === resultSummary(expected) &&
     work.format === format &&
     isDeepStrictEqual(work.result, expected.result) && isDeepStrictEqual(work.notice, expected.notice) &&
+    isDeepStrictEqual(work.comparison, expected.comparison) &&
     work.verification === expected.verification;
 }
 
 // 처리 가능한 현행 스냅숏에 임의의 프로필·과거 승인·실행 옵션을 덧붙여도 복원하지 않는다.
 const mockFields = new Set<string>([
   "taskId", "attemptId", "requestId", "revision", "maxAttempts", "attempts", "task", "subject", "reason",
-  "calls", "rounds", "turns", "pending", "question", "notice", "verification", "format", "recovery",
+  "calls", "rounds", "turns", "pending", "question", "notice", "comparison", "verification", "format", "recovery",
   "scenario", "status", "providers", "events", "result", "error", "automation", "grant", "stopIntent",
 ] satisfies (keyof RoomTask)[]);
 const taskFields = new Set<string>([
@@ -472,11 +474,13 @@ function validAutomation(work: RoomTask) {
 
 function validMock(work: RoomTask) {
   const { task } = work;
+  if (isComparison(work.subject) ? work.legacy || !work.grant || !hasRecordedScope(work) :
+      Object.hasOwn(work, "comparison")) return false;
   if (!work.legacy && (Object.keys(work).some(k => !mockFields.has(k)) ||
       Object.keys(task).some(k => !taskFields.has(k)))) return false;
   if (task.mode !== "mock" || work.taskId !== task.taskId || !text(work.attemptId) ||
       typeof task.request !== "string" || task.request.length > 2000 || !statuses.has(work.status) ||
-      !["budget", "budgetB", "notice", "uncertain"].includes(work.subject) ||
+      !(isComparison(work.subject) || ["budget", "budgetB", "notice", "uncertain"].includes(work.subject)) ||
       !["normal", "auth", "failure", "approval", "permission", "conflict", "wrong", "expired"].includes(work.scenario) ||
       !["auto", "manual"].includes(task.assignment) || !workflows.has(task.workflow) ||
       !providers.has(task.writer) || !providers.has(task.reviewer) || task.writer === task.reviewer ||
@@ -522,10 +526,14 @@ function validMock(work: RoomTask) {
         t.replyTo !== a.replyTo) return false;
     const peer = a.replyTo ? excerpt(evidence, accepted.get(a.replyTo)?.answer) : null;
     if (a.replyTo && !peer) return false;
-    const canonical = publicTurn({
+    const job = {
       ...a, projectId: task.projectId, taskId: work.taskId, workflow: task.workflow, evidence, automatic: !!work.automation,
       wrong: work.scenario === "wrong", conflict: work.scenario === "conflict", shared: "", ...(peer && { peer }),
-    }, t.answer);
+    };
+    // 누락을 허용하는 초안도 해당 대역이 발행한 표와 동일해야 한다. 저장한 답을 다시 근거로 삼지 않는다.
+    const answer = evidence.type === "comparison"
+      ? issuedComparison(evidence, job, peer?.type === "comparison" ? peer : undefined) : t.answer;
+    const canonical = publicTurn(job, answer);
     if (!isDeepStrictEqual(canonical, t)) return false;
     accepted.set(t.attemptId, t);
   }
